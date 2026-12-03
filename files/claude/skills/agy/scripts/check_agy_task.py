@@ -1,12 +1,15 @@
-"""Behaviour checks for agy_task.pick_model (per-pool limits) and is_quota_error."""
+"""Behaviour checks for agy_task: Gemini-only models (agy default included), pool limits for one or more models,
+HANDOFF fallback, is_quota_error, recovery merge."""
 import importlib.util
+import os
+import subprocess
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location("agy_task", Path(__file__).with_name("agy_task.py"))
 agy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(agy)
 
-CLAUDE, GEMINI = "claude-opus-5-5-medium", "gemini-4-neon-high"
+GEMINI, GEMINI_MED = "gemini-4-neon-high", "gemini-4-neon-medium"
 
 
 def groups(claude_used, gemini_used):
@@ -18,11 +21,39 @@ def groups(claude_used, gemini_used):
 
 
 limits = agy.POOL_LIMITS
-assert agy.pick_model([CLAUDE, GEMINI], groups(95, 10), limits)[0] == CLAUDE, "claude 95% must stay under 98"
-assert agy.pick_model([CLAUDE, GEMINI], groups(99, 10), limits)[0] == GEMINI, "claude 99% must fall to gemini"
-chosen, skipped = agy.pick_model([CLAUDE, GEMINI], groups(99, 92), limits)
+assert limits == {"gemini": 90.0}, limits
+assert agy.pick_model([GEMINI, GEMINI_MED], groups(0, 89), limits)[0] == GEMINI, "gemini 89% must stay under 90"
+chosen, skipped = agy.pick_model([GEMINI, GEMINI_MED], groups(0, 92), limits)
 assert chosen is None, chosen
-assert "claude limit 98%" in skipped[0] and "gemini limit 90%" in skipped[1], skipped
+assert len(skipped) == 2 and "gemini limit 90%" in skipped[0], skipped
+
+assert agy.disallowed_models("claude-opus-5-5-medium") == ["claude-opus-5-5-medium"]
+assert agy.disallowed_models("gemini-4-neon-high, Claude-Sonnet-5-5,gpt-6") == ["Claude-Sonnet-5-5", "gpt-6"]
+assert agy.disallowed_models("gemini-4-neon-high,gemini-4-neon-medium") == []
+assert agy.disallowed_models(None) == []
+
+# a single model (every --review call) is held to the pool limit too
+chosen, skipped = agy.pick_model([GEMINI], groups(0, 95), limits)
+assert chosen is None and len(skipped) == 1 and "gemini limit 90%" in skipped[0], (chosen, skipped)
+assert agy.pick_model([GEMINI], groups(99, 50), limits)[0] == GEMINI, "Claude pool use must not block Gemini"
+assert agy.pick_model([GEMINI], [], limits)[0] == GEMINI, "unknown usage must not block"
+
+# --model omitted: agy's own default (slug or display name) is refused when it is Claude/GPT
+assert agy.disallowed_models(None, "claude-opus-5-5-medium") == ["claude-opus-5-5-medium"]
+assert agy.disallowed_models(None, "Claude Opus 5.5 (Medium)") == ["Claude Opus 5.5 (Medium)"]
+assert agy.disallowed_models("", "GPT-6 (High)") == ["GPT-6 (High)"]
+assert agy.disallowed_models(None, "Gemini 4 Neon (Medium)") == []
+assert agy.disallowed_models(None, None) == []
+assert agy.disallowed_models(GEMINI, "claude-opus-5-5-medium") == [], "an explicit --model overrides the default"
+assert agy.model_slug("Gemini 4 Neon (Medium)") == GEMINI_MED
+assert agy.model_slug(GEMINI) == GEMINI
+
+assert agy.native_fallback(True) == "opus high" and agy.native_fallback(False) == "opus medium"
+
+if os.name == "nt":
+    assert agy.NO_WINDOW == subprocess.CREATE_NO_WINDOW != 0, agy.NO_WINDOW
+else:
+    assert agy.NO_WINDOW == 0
 
 for text in ("429 RESOURCE_EXHAUSTED", "Quota exceeded", "rate limit hit"):
     assert agy.is_quota_error(text), text

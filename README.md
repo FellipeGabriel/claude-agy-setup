@@ -3,8 +3,8 @@
 Este repositório recria numa máquina Windows o ambiente montado em 02/12/2026:
 
 - o **Claude Code** orquestra o trabalho;
-- o **agy Claude Opus 5.5** faz o trabalho pesado, usando a cota do Antigravity;
-- o **agy Gemini 4 Neon** revisa e julga, com rigor;
+- subagentes **Opus nativos** fazem o trabalho pesado;
+- o **agy Gemini 4 Neon** é o portão de qualidade: revisa e julga com rigor, e entra **sozinho**, sem você pedir, garantido por um hook;
 - o **pstack** (o `poteto-mode`) é o modo padrão de engenharia nos dois harnesses;
 - uma **barra de status** mostra o contexto da sessão, os limites de 5h e da semana do Claude e do agy, e um buraco negro animado.
 
@@ -28,7 +28,7 @@ O login no agy é feito uma vez, no modo interativo: rode `agy` e entre com a su
 ## 2. Instalação
 
 ```powershell
-git clone <seu-repo-privado> claude-agy-setup     # ou copie a pasta
+git clone https://github.com/FellipeGabriel/claude-agy-setup
 cd claude-agy-setup
 python install.py              # instala tudo
 # python install.py --dry-run  # só mostra o plano
@@ -48,9 +48,10 @@ O instalador pode ser rodado de novo sem risco. Se nada mudou, ele relata tudo c
 | `files/claude/CLAUDE.md` | `~/.claude/CLAUDE.md` | regra global: pstack sempre ativo e os papéis do time |
 | `files/claude/rules/pstack-models.md` | `~/.claude/rules/pstack-models.md` | modelo de cada papel do pstack, carregado em toda sessão |
 | `files/claude/skills/agy/**` | `~/.claude/skills/agy/**` | skill `/agy`, com o wrapper, a checagem e o texto do revisor |
+| `files/claude/hooks/agy_review_gate.py` | `~/.claude/hooks/agy_review_gate.py` | hook `Stop`: não deixa encerrar um turno que editou arquivos sem o portão do agy |
 | `files/gemini/config/rules/pstack.md` | `~/.gemini/config/rules/pstack.md` | regra global do agy: pstack em tarefas de engenharia |
 | `files/pstack-agy/antigravity.md` | `~/.gemini/config/plugins/pstack/docs/harness/antigravity.md` | tradução dos nomes do Cursor para as ferramentas do agy |
-| (merge) | `~/.claude/settings.json` | `statusLine`, marketplace `cursor-plugins`, plugin `pstack` habilitado |
+| (merge) | `~/.claude/settings.json` | `statusLine`, hook `Stop`, marketplace `cursor-plugins`, plugin `pstack` habilitado |
 | (comandos) | Claude Code | `claude plugin marketplace add cursor/plugins` e `claude plugin install pstack@cursor-plugins` |
 | (comandos) | agy | instala uma cópia ajustada do pstack (`agy plugin install`) |
 
@@ -63,9 +64,8 @@ O marcador `__HOME__` nos arquivos vira a pasta do usuário da máquina nova. Po
 | quem | papel | onde está configurado |
 |---|---|---|
 | **Claude nativo** (a sessão do Claude Code) | **orquestrador**: planeja, escreve os briefs, integra, escreve a documentação e decide no fim | `CLAUDE.md` |
-| **agy Claude Opus 5.5 medium** | **o trabalho pesado**: código, bugs, refactors, perf e tarefas em massa. Sempre Opus, nunca Sonnet. Usa o pool "Claude and GPT" do Antigravity **até 98%** | `pstack-models.md` |
-| **agy Gemini 4 Neon high** | **o revisor rigoroso** (`--review`): desconfia das afirmações, exige prova e dá `VERDICT: PASS/FAIL`. Também é o juiz do arena e um dos revisores do interrogate. **Nunca faz trabalho braçal.** Usa o pool Gemini **até 90%** | `pstack-models.md`, `review_gate.md` |
-| **Opus nativo medium** | assume o trabalho pesado quando o pool Claude do agy acaba | `pstack-models.md` (`native:`) |
+| **Opus nativo medium** (subagentes `pstack:poteto-agent`) | **o trabalho pesado**: código, bugs, refactors, perf e tarefas em massa | `pstack-models.md` |
+| **agy Gemini 4 Neon high** | **o portão de qualidade** (`--review`): desconfia das afirmações, exige prova e dá `VERDICT: PASS/FAIL`. Também dá a segunda opinião em bifurcações de design, é o juiz do arena e um dos revisores do interrogate. **Nunca faz trabalho braçal.** O agy roda **só modelos Gemini**: o script recusa `claude-*` e `gpt-*` | `pstack-models.md`, `review_gate.md` |
 | **Sonnet nativo medium** | último recurso | `pstack-models.md` |
 | Fable | não está no plano; nunca é usado | `pstack-models.md`, `CLAUDE.md` |
 
@@ -75,18 +75,25 @@ O marcador `__HOME__` nos arquivos vira a pasta do usuário da máquina nova. Po
 você ──> Claude nativo (orquestrador, poteto-mode)
             │  brief: contexto -> restrições -> tarefa (instrução no fim)
             ▼
-        agy Claude Opus 5.5 medium ──(edita, roda testes)──> relatório
-            │                                   │ cota esgotou?
-            │                                   ├─ antes de começar: exit 3 -> Opus nativo
-            │                                   └─ no meio:          exit 4 HANDOFF -> Opus nativo continua
+        subagente Opus nativo medium ──(edita, roda testes)──> relatório
             ▼
         Claude nativo coleta evidência real (diff + saída dos testes, rodados por ele)
             ▼
         agy Gemini Neon high --review ──> VERDICT: PASS | FAIL (achados + provas exigidas)
-            │ FAIL -> volta ao implementador (--resume) -> nova revisão (até 3 rodadas)
+            │ FAIL -> novo implementador com os achados -> nova revisão (--resume, até 3 rodadas)
             ▼
         Claude nativo integra e responde
 ```
+
+### Quando o agy entra sem você pedir
+
+| situação | o que acontece |
+|---|---|
+| a tarefa mudou código, regras, configs, verificações, hooks ou skills | **portão de revisão** antes de encerrar. O hook `Stop` (`agy_review_gate.py`) bloqueia o fim do turno se houve edição de arquivo sem `agy_task.py --review`. Para mudança trivial, o Claude explica em uma linha e segue (o hook só bloqueia uma vez por turno) |
+| bifurcação de design ou causa raiz não provada | segunda opinião: `--model gemini-4-neon-high --mode plan` |
+| arena / interrogate do pstack | Gemini é o juiz e um dos revisores |
+
+O hook não gasta nada quando não há edição. Ele ignora arquivos temporários, o scratchpad e as memórias, e qualquer erro dele libera o turno, nunca trava.
 
 ---
 
@@ -95,16 +102,16 @@ você ──> Claude nativo (orquestrador, poteto-mode)
 Arquivo: `~/.claude/skills/agy/scripts/agy_task.py`. Ele chama **o binário oficial `agy` sem modificação**, em modo headless (`agy -p --output-format stream-json`).
 
 ```bash
-python "~/.claude/skills/agy/scripts/agy_task.py" --cwd <repo> --model claude-opus-5-5-medium --prompt-file brief.md
+python "~/.claude/skills/agy/scripts/agy_task.py" --cwd <repo> --model gemini-4-neon-high --mode plan --prompt-file pergunta.md
 python "~/.claude/skills/agy/scripts/agy_task.py" --cwd <repo> --review --prompt-file review.md
 ```
 
 | flag | efeito |
 |---|---|
-| `--model A,B` | lista de prioridade: usa o primeiro modelo cujo pool está abaixo do limite (Claude/GPT 98%, Gemini 90%, nas janelas de 5h e semanal) |
-| `--pool-limit N` | sobrescreve os dois limites |
+| `--model` | um modelo Gemini (`gemini-4-neon-high` para julgamento). Uma lista separada por vírgula usa o primeiro com cota abaixo de 90% (5h e semanal). Modelos `claude-*` e `gpt-*` são recusados (exit 2) |
+| `--pool-limit N` | muda o limite de 90% |
 | `--review` | revisor rigoroso: põe `review_gate.md` no início do prompt; padrão `gemini-4-neon-high` em modo `plan` |
-| `--mode plan / accept-edits` | só leitura / pode editar arquivos (padrão: `accept-edits`) |
+| `--mode plan / accept-edits` | só leitura / pode editar arquivos (padrão `accept-edits`; `plan` com `--review`) |
 | `--allow-cmd "pytest"` | libera um comando (o prefixo e qualquer argumento depois dele). Peça ao agy comandos simples, sem `;` nem pipes |
 | `--resume ID` | continua a mesma conversa do agy, mantendo o contexto e o cache |
 | `--compact` | compacta uma conversa grande antes do próximo pedido (junto com `--resume`) |
@@ -112,18 +119,22 @@ python "~/.claude/skills/agy/scripts/agy_task.py" --cwd <repo> --review --prompt
 | `--full` | não corta a resposta (o padrão corta em 8k caracteres) |
 | `--yolo` | aprova tudo. Só use quando quiser isso de propósito |
 
-**Códigos de saída:** `0` ok · `1` falha · `3` todos os pools da lista já estavam esgotados antes de começar (fazer no nativo) · `4` **HANDOFF**: a cota acabou no meio da tarefa (o relatório traz a conversa, os arquivos escritos, a mudança no git e a última resposta, para o Opus nativo continuar).
+**Códigos de saída:** `0` ok · `1` falha · `2` modelo não permitido · `3` cota Gemini esgotada antes de começar (a revisão vai para um Opus high nativo) · `4` **HANDOFF**: a cota acabou no meio (mesmo fallback; o relatório traz a conversa, os arquivos, a mudança no git e a última resposta).
+
+**Prompts longos:** acima de 8k caracteres, o prompt vai pela entrada padrão (stream-json), porque o Windows limita a linha de comando a ~32k caracteres. Diffs grandes funcionam.
+
+**Sem janela piscando:** toda chamada de processo (agy, git) usa `CREATE_NO_WINDOW`.
 
 **Recuperação automática:** se uma execução termina sem resposta porque um comando foi negado, o script retoma a mesma conversa uma vez, pede a resposta final e marca isso com `auto-recovered: …`.
 
 **Economia de tokens:**
-- as regras do pstack vão no início do brief, um prefixo fixo que aproveita o cache do Gemini e do Claude;
+- as regras do pstack vão no início do brief, um prefixo fixo que aproveita o cache do Gemini;
 - respostas são cortadas em 8k caracteres;
 - listas longas de ferramentas viram contagem por ferramenta;
 - o relatório mostra o percentual de cache;
 - quando o contexto do agy passa de 120k tokens, o relatório sugere `--compact`.
 
-**Checagem:** `python ~/.claude/skills/agy/scripts/check_agy_task.py` deve imprimir `ALL CHECKS PASS`. Ela testa a escolha de modelo, a detecção de cota esgotada, a recuperação e a junção das duas execuções.
+**Checagem:** `python ~/.claude/skills/agy/scripts/check_agy_task.py` deve imprimir `ALL CHECKS PASS`. Ela testa a escolha de modelo, a recusa de modelos não permitidos, a detecção de cota esgotada, a recuperação e a junção das duas execuções.
 
 ### Termos do Antigravity (cláusula 6)
 
@@ -145,26 +156,26 @@ Toda esta configuração fica dentro do permitido.
 
 ## 5. pstack
 
-[pstack](https://github.com/cursor/plugins/tree/main/pstack) (MIT, Lauren Tan / "poteto") é um conjunto de 59 skills: `poteto-mode` com 22 playbooks, 24 princípios, arena, swarm, interrogate, unslop e outras. Ele não tem hooks: nada roda sozinho.
+[pstack](https://github.com/cursor/plugins/tree/main/pstack) (MIT, Lauren Tan / "poteto") é um conjunto de 59 skills: `poteto-mode` com 22 playbooks, 24 princípios, arena, swarm, interrogate, unslop e outras. O pstack em si não tem hooks; o único hook desta configuração é o portão de revisão (seção 3).
 
 ### No Claude Code
 - **Instalação** (o instalador faz): `claude plugin marketplace add cursor/plugins` e `claude plugin install pstack@cursor-plugins`.
 - **Custo fixo:** cerca de 4,8k tokens por sessão, só a lista de nomes das skills (fica no cache depois da primeira mensagem). O conteúdo de cada skill só é carregado quando ela é usada (`claude plugin details pstack@cursor-plugins`).
 - **Sempre ativo:** o `poteto-mode` tem `disable-model-invocation: true`, ou seja, só entra por slash command. O `~/.claude/CLAUDE.md` faz com que toda tarefa de engenharia não trivial siga o poteto-mode. Ele lê `skills/poteto-mode/SKILL.md` e `docs/harness/claude-code.md` da versão mais nova em `~/.claude/plugins/cache/cursor-plugins/pstack/`. Conversa simples não paga esse custo.
 - **Modelos por papel:** `~/.claude/rules/pstack-models.md`, que o Claude Code carrega em toda sessão. Ele estende o formato do pstack com duas notações:
-  - `agy A > B`: o papel roda pelo wrapper do agy, com B como segunda opção;
-  - `(native: …)`: a ordem de fallback no Claude nativo.
+  - `agy <modelo>`: o papel roda pelo wrapper do agy (só Gemini);
+  - `(native: …)`: o fallback no Claude nativo se a cota Gemini acabar.
 
   | papel do pstack | modelo |
   |---|---|
-  | feature, refactoring, bug-fix, perf-issue, hillclimb, swarm workers | agy claude-opus-5-5-medium (nativo: opus medium > sonnet medium) |
+  | feature, refactoring, bug-fix, perf-issue, hillclimb, swarm workers | opus medium > sonnet medium (nativo) |
   | judgment and prose | opus medium (nativo) |
   | review (extensão local) | agy gemini-4-neon-high (nativo: opus high) |
-  | arena runners | agy claude-opus-5-5-medium ×2 |
+  | arena runners | opus medium ×2 (nativo) |
   | arena cross-judge pool | agy gemini-4-neon-high |
   | interrogate reviewers | agy gemini-4-neon-high, opus medium |
 
-- **Escalada:** uma decisão realmente difícil, ou uma execução em medium que falhou na checagem, sobe para `claude-opus-5-5-high` no agy. O `opus high` nativo só entra quando o agy acabou. Nada roda acima de high.
+- **Escalada:** uma decisão realmente difícil, ou uma execução em medium que falhou na checagem, sobe para `opus high`. Nada roda acima de high.
 
 ### No agy
 - **Instalação:** o instalador copia o pstack instalado no Claude Code, ajusta o `poteto-agent` para `model: inherit` (o agy só aceita `inherit|flash|pro`), adiciona `docs/harness/antigravity.md` e roda `agy plugin install`.
@@ -177,15 +188,14 @@ Toda esta configuração fica dentro do permitido.
 
 ```
 session │  Claude         Opus 5.5 medium                ctx ◔  17%  168k/1M          ▄▆█▆▄
-        │  agy ○          Claude Opus 5.5 (Medium) 3rd-party   ctx  15k   8 runs · 120k tok   ━━(●)━━
+        │  agy ○          Gemini 4 Neon (High) native    ctx  15k   3 runs · 90k tok     ━━(●)━━
  limits │  Claude         5h ◔  38%  3h05m     wk ◕  75%  1d08h                   (buraco negro)
         │  agy Gemini     5h ◔  12%  2h39m     wk ◔   5%  6d00h
-        │  agy Claude/GPT 5h ◔  10%  4h58m     wk ◔   5%  6d23h
 ```
 
 - **session:** o modelo e o contexto da sessão atual. A linha `agy` só aparece se o agy rodou nesta sessão:
   - `○` parado, `●` rodando (`●2` com dois em paralelo), `✗` a última falhou;
-  - o modelo, marcado como `native` (Gemini) ou `3rd-party` (Claude/GPT dentro do agy);
+  - o modelo usado pelo agy;
   - o tamanho do contexto da conversa do agy;
   - quantas execuções e quantos tokens nesta sessão.
 - **limits:** donuts que enchem em 8 passos (verde abaixo de 50%, amarelo até 80%, vermelho acima), a porcentagem usada e o tempo até a cota renovar.
@@ -235,7 +245,7 @@ agy plugin list                                                   # pstack (enab
 claude plugin details pstack@cursor-plugins                       # 59 skills, 2 agents
 ```
 
-Para testar o time de ponta a ponta, abra uma sessão nova do Claude Code e peça: "manda o agy criar um teste simples e o gemini revisar".
+Para testar o time de ponta a ponta, abra uma sessão nova do Claude Code e peça uma mudança comum, sem citar o agy (por exemplo: "cria um script que conta linhas de um arquivo, com um teste"). O Opus nativo implementa, e antes de encerrar o turno o hook faz o Claude rodar o portão do Gemini sozinho; a revisão aparece na conversa com `VERDICT: PASS` ou `FAIL`.
 
 ## 8. Solução de problemas
 
@@ -247,7 +257,9 @@ Para testar o time de ponta a ponta, abra uma sessão nova do Claude Code e peç
 | os números do Claude não aparecem | só existem em planos de assinatura, e só depois da primeira resposta da sessão |
 | o agy diz `authentication required` | rode `agy` uma vez no modo interativo; nunca mexa em arquivos de credencial |
 | `DENIED` no relatório | falta `--allow-cmd` (o prefixo precisa bater com a linha inteira do comando) |
-| exit 3 / exit 4 | pools do agy esgotados: o orquestrador passa o trabalho para o Opus nativo |
+| exit 3 / exit 4 | cota Gemini esgotada: a revisão vai para um Opus high nativo |
+| o hook pede revisão numa mudança trivial | o Claude responde em uma linha por que pula o portão; o hook só bloqueia uma vez por turno |
+| janela de cmd piscando | rode o instalador de novo: as versões atuais usam `CREATE_NO_WINDOW` |
 | uso do Claude feito no claude.ai ou no celular não aparece | a barra só vê o que algum terminal Claude Code desta máquina recebeu |
 
 ## 9. Atualizar

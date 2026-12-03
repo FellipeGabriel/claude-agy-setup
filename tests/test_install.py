@@ -19,6 +19,11 @@ def install(home: Path, *extra: str) -> subprocess.CompletedProcess:
     )
 
 
+def gate_entries(settings: dict) -> list:
+    return [e for e in settings["hooks"]["Stop"]
+            if any("agy_review_gate.py" in h["command"] for h in e["hooks"])]
+
+
 class InstallTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory(prefix="agy install ")
@@ -44,6 +49,7 @@ class InstallTest(unittest.TestCase):
             "theme": "dark",
             "enabledPlugins": None,
             "extraKnownMarketplaces": {"other": {"source": {"source": "github", "repo": "x/y"}}},
+            "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "other-stop-hook"}]}]},
         }
         settings.write_text("\ufeff" + json.dumps(seed), encoding="utf-8")
         self.assertOk(install(self.home))
@@ -55,6 +61,8 @@ class InstallTest(unittest.TestCase):
         script = (self.home / ".claude" / "statusline.py").as_posix()
         self.assertEqual(data["statusLine"]["command"], f'python -I -S "{script}"')
         self.assertTrue(list(settings.parent.glob("settings.json.bak-*")))
+        self.assertEqual(data["hooks"]["Stop"][0]["hooks"][0]["command"], "other-stop-hook")
+        self.assertEqual(len(gate_entries(data)), 1)
 
     def test_modified_payload_is_backed_up(self) -> None:
         self.assertOk(install(self.home))
@@ -76,6 +84,21 @@ class InstallTest(unittest.TestCase):
         changed = [l for l in proc.stdout.splitlines() if l.startswith(("created ", "updated "))]
         self.assertEqual(changed, [], proc.stdout)
         self.assertIn("unchanged", proc.stdout)
+        data = json.loads((self.home / ".claude" / "settings.json").read_text(encoding="utf-8"))
+        hook = (self.home / ".claude" / "hooks" / "agy_review_gate.py").as_posix()
+        self.assertEqual(gate_entries(data), [{"hooks": [{"type": "command",
+                                                          "command": f'python -I -S "{hook}"'}]}])
+        installed = Path(hook).read_text(encoding="utf-8")
+        self.assertNotIn("__HOME__", installed)
+        self.assertIn(self.home.as_posix(), installed)
+
+    def test_null_hooks_are_replaced(self) -> None:
+        settings = self.home / ".claude" / "settings.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text(json.dumps({"hooks": None}), encoding="utf-8")
+        self.assertOk(install(self.home))
+        data = json.loads(settings.read_text(encoding="utf-8"))
+        self.assertEqual(len(gate_entries(data)), 1)
 
 
 if __name__ == "__main__":

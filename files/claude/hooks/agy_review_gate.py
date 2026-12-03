@@ -1,0 +1,303 @@
+"""Claude Code Stop hook: block the stop when this turn did work after the last agy review gate.
+
+The turn starts at the last real human prompt. Events come from the main transcript after it and from
+every subagent transcript line stamped at or after it. WORK is a file edit, a delegating subagent spawn or
+a shell command that writes files; a REVIEW (a shell segment that runs agy_task.py --review, not a
+mere mention in quotes, comments or heredocs) clears the work before it.
+"""
+import datetime
+import json
+import os
+import re
+import sys
+import tempfile
+
+EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+SHELL_TOOLS = {"Bash", "PowerShell"}
+SPAWN_TOOLS = {"Agent", "Task"}
+READ_ONLY_AGENTS = {"explore", "claude-code-guide", "web-fetch", "statusline-setup", "plan"}
+NOT_PROMPT_PREFIXES = ("<task-notification>", "<system-reminder>", "<local-command-")
+MAX_LISTED = 8
+GATE = ('python "__HOME__/.claude/skills/agy/scripts/agy_task.py" --review --cwd <repo> '
+        '--prompt-file <brief with goal, success criteria, the diff, and evidence you ran yourself>')
+
+# Shell write heuristics. REDIRECT runs on scan()'s masked text and its "t" group names the target; for
+# the others every path-like token in the same segment (or heredoc body) is a possible target.
+REDIRECT = re.compile(r"(?:^|[\s;|&(])\d?>>?\|?\s*(?!&)(?P<t>\"[^\"]*\"|'[^']*'|[^\s;|&)]+)")
+WRITE_COMMANDS = re.compile(
+    r"\bsed\b[^\n]*?\s-[a-zA-Z]*i|\bperl\b[^\n]*?\s-[a-zA-Z]*i"
+    r"|(?:^|[\s(])(?:tee|cp|mv|rm|Copy-Item|Move-Item|Remove-Item)\s"
+    r"|\b(?:Set-Content|Out-File|Add-Content)\b|\bNew-Item\b[^\n]*-ItemType\s+['\"]?File", re.I)
+PYTHON_WRITES = re.compile(
+    r"\.write_(?:text|bytes)\(|\bopen\([^)]*,\s*(?:mode\s*=\s*)?['\"][^'\"]*[wax]|(?<!stdout)(?<!stderr)\.write\(")
+HEREDOC_HEAD = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1")
+PYTHON_EXE = re.compile(r"(?:python[\d.]*|py)(?:\.exe)?", re.I)
+ENV_ASSIGN = re.compile(r"[A-Za-z_]\w*=")
+SEGMENT_SPLIT = re.compile(r"&&|\|\||[;\n]|\|(?!\|)")
+PATH_TOKEN = re.compile(r"[A-Za-z]:[\\/][^\s'\"<>|;,)]*|(?<![\w.])[~.]?/[^\s'\"<>|;,)]+")
+NULL_TARGETS = {"/dev/null", "nul", "$null"}
+
+
+def norm(path: str) -> str:
+    return path.replace("\\", "/").lower()
+
+
+TEMP_ROOT = norm(tempfile.gettempdir()).rstrip("/") + "/"
+
+
+def exempt(path: str) -> bool:
+    p = norm(path.strip("\"'"))
+    projects = p.find("/.claude/projects/")
+    if projects >= 0 and "/memory/" in p[projects:]:
+        return True
+    return (p.startswith(TEMP_ROOT) or p.startswith("/tmp/") or "/temp/" in p or "/tmp/" in p
+            or "scratchpad" in p)
+
+
+def scan(cmd: str):
+    """Return (masked, plain, bodies); masked and plain are as long as cmd, so offsets map across.
+
+    masked turns quoted text, comments and heredoc bodies into "_", leaving only real shell syntax.
+    plain keeps quoted text but blanks comments and heredoc bodies; bodies lists the heredoc bodies.
+    """
+    n = len(cmd)
+    masked, plain, bodies, pending = list(cmd), list(cmd), [], []
+
+    def blank(a: int, b: int, keep_plain: bool = True) -> None:
+        for k in range(a, b):
+            masked[k] = "_"
+            if not keep_plain:
+                plain[k] = " "
+
+    i = 0
+    while i < n:
+        c = cmd[i]
+        if c == "\\":
+            i += 2
+        elif c == "'":
+            j = cmd.find("'", i + 1)
+            j = n if j < 0 else j
+            blank(i + 1, j)
+            i = j + 1
+        elif c == '"':
+            j = i + 1
+            while j < n and cmd[j] != '"':
+                j += 2 if cmd[j] == "\\" else 1
+            j = min(j, n)
+            blank(i + 1, j)
+            i = j + 1
+        elif c == "#" and (i == 0 or cmd[i - 1] in " \t\n;|&("):
+            j = cmd.find("\n", i)
+            j = n if j < 0 else j
+            blank(i, j, keep_plain=False)
+            i = j
+        elif cmd.startswith("<<", i) and not cmd.startswith("<<<", i):
+            m = HEREDOC_HEAD.match(cmd, i)
+            if m:
+                pending.append(m.group(2))
+            i = m.end() if m else i + 2
+        elif c == "\n" and pending:
+            pos = end = i + 1
+            for delim in pending:
+                start = pos
+                while pos < n:
+                    e = cmd.find("\n", pos)
+                    e = n if e < 0 else e
+                    if cmd[pos:e].strip() == delim:
+                        bodies.append(cmd[start:pos])
+                        end, pos = e, e + 1
+                        break
+                    pos = e + 1
+                else:
+                    bodies.append(cmd[start:n])
+                    end = pos = n
+            blank(i + 1, end, keep_plain=False)
+            pending, i = [], end
+        else:
+            i += 1
+    return "".join(masked), "".join(plain), bodies
+
+
+def segments(masked: str, plain: str):
+    """Split on && || ; | and newlines outside quotes; yield the (masked, plain) slice of each segment."""
+    pos = 0
+    for m in list(SEGMENT_SPLIT.finditer(masked)) + [None]:
+        end = m.start() if m else len(masked)
+        yield masked[pos:end], plain[pos:end]
+        pos = m.end() if m else end
+
+
+def invokes_review(masked: str, plain: str) -> bool:
+    """True when the segment runs agy_task.py, directly or via python, with a standalone --review."""
+    tokens = [plain[m.start():m.end()].replace('"', "").replace("'", "")
+              for m in re.finditer(r"\S+", masked)]
+    i = 0
+    while i < len(tokens) and (tokens[i] in ("&", "{", "(") or ENV_ASSIGN.match(tokens[i])):
+        i += 1
+    if i < len(tokens) and PYTHON_EXE.fullmatch(tokens[i].replace("\\", "/").rsplit("/", 1)[-1]):
+        i += 1
+        while i < len(tokens) and tokens[i].startswith("-"):
+            if tokens[i] in ("-c", "-m"):
+                return False
+            i += 2 if tokens[i] in ("-X", "-W") else 1
+    return (i < len(tokens) and tokens[i].lower().endswith("agy_task.py")
+            and "--review" in tokens[i + 1:])
+
+
+def writes_files(masked: str, plain: str, bodies: list) -> bool:
+    """True unless the command writes nothing, or every target it writes can be shown exempt."""
+    targets, unknown = [], []
+    for m_seg, p_seg in segments(masked, plain):
+        for m in REDIRECT.finditer(m_seg):
+            t = p_seg[m.start("t"):m.end("t")].strip("\"'")
+            if norm(t) not in NULL_TARGETS:
+                targets.append(t)
+        if WRITE_COMMANDS.search(p_seg) or PYTHON_WRITES.search(p_seg):
+            unknown.append(p_seg)
+    unknown += [b for b in bodies if PYTHON_WRITES.search(b) or WRITE_COMMANDS.search(b)]
+    for text in unknown:
+        paths = PATH_TOKEN.findall(text)
+        if not paths:
+            return True
+        targets += paths
+    return any(not exempt(t) for t in targets)
+
+
+def is_prompt(entry: dict) -> bool:
+    if (entry.get("type") != "user" or entry.get("isMeta") or entry.get("isSidechain")
+            or entry.get("isCompactSummary")):
+        return False
+    content = (entry.get("message") or {}).get("content")
+    if isinstance(content, str):
+        text = content.strip()
+        return bool(text) and not text.startswith(NOT_PROMPT_PREFIXES)
+    if not isinstance(content, list):
+        return False
+    blocks = [b for b in content if isinstance(b, dict)]
+    if any(b.get("type") == "tool_result" for b in blocks):
+        return False
+    return any(b.get("type") == "text" and isinstance(b.get("text"), str) and b["text"].strip()
+               and not b["text"].strip().startswith(NOT_PROMPT_PREFIXES) for b in blocks)
+
+
+def read_jsonl(path: str) -> list:
+    entries = []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(entry, dict):
+                entries.append(entry)
+    return entries
+
+
+def classify(name, args: dict):
+    """Return ("work", label), ("review", None) or None for one tool call."""
+    if name in EDIT_TOOLS:
+        path = args.get("file_path") or args.get("notebook_path")
+        if isinstance(path, str) and path and not exempt(path):
+            return "work", path
+    elif name in SPAWN_TOOLS:
+        kind = args.get("subagent_type") or "general-purpose"
+        if not isinstance(kind, str) or kind.lower() not in READ_ONLY_AGENTS:
+            return "work", f"subagent {kind}"
+    elif name in SHELL_TOOLS:
+        cmd = args.get("command")
+        if isinstance(cmd, str):
+            masked, plain, bodies = scan(cmd)
+            if any(invokes_review(m, p) for m, p in segments(masked, plain)):
+                return "review", None
+            if writes_files(masked, plain, bodies):
+                first = " ".join(cmd.split())
+                label = f"{name.lower()}: {first}"
+                return "work", label if len(label) <= 80 else label[:77] + "..."
+    return None
+
+
+def events_of(entries, default_ts: str):
+    ts = default_ts
+    for entry in entries:
+        ts = entry.get("timestamp") if isinstance(entry.get("timestamp"), str) else ts
+        if entry.get("type") != "assistant":
+            continue
+        content = (entry.get("message") or {}).get("content")
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "tool_use":
+                args = block.get("input")
+                event = classify(block.get("name"), args if isinstance(args, dict) else {})
+                if event:
+                    yield ts, event
+
+
+def epoch(ts: str):
+    try:
+        return datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+    except (ValueError, TypeError):
+        return None
+
+
+def subagent_entries(transcript_path: str, start_ts: str):
+    folder = os.path.join(os.path.splitext(transcript_path)[0], "subagents")
+    if not os.path.isdir(folder):
+        return
+    since = epoch(start_ts)
+    for name in sorted(os.listdir(folder)):
+        path = os.path.join(folder, name)
+        if not name.endswith(".jsonl"):
+            continue
+        if since is not None and os.path.getmtime(path) < since - 2:
+            continue
+        yield [e for e in read_jsonl(path)
+               if not start_ts or (isinstance(e.get("timestamp"), str) and e["timestamp"] >= start_ts)]
+
+
+def pending_work(transcript_path: str) -> list:
+    entries = read_jsonl(transcript_path)
+    start = max((i for i, e in enumerate(entries) if is_prompt(e)), default=0)
+    start_ts = entries[start].get("timestamp") if entries else None
+    start_ts = start_ts if isinstance(start_ts, str) else ""
+    events = list(events_of(entries[start:], start_ts))
+    for sub in subagent_entries(transcript_path, start_ts):
+        events += events_of(sub, start_ts)
+    events.sort(key=lambda e: e[0])  # stable: main-transcript order wins ties
+    work = []
+    for _, (kind, label) in events:
+        if kind == "review":
+            work = []
+        elif label not in work:
+            work.append(label)
+    return work
+
+
+def verdict(event: dict):
+    if event.get("stop_hook_active"):
+        return None
+    work = pending_work(event["transcript_path"])
+    if not work:
+        return None
+    listed = "\n".join(f"- {p}" for p in work[:MAX_LISTED])
+    more = f"\n- ... and {len(work) - MAX_LISTED} more" if len(work) > MAX_LISTED else ""
+    reason = (f"This turn edited files without the agy review gate:\n{listed}{more}\n"
+              f"Run the agy quality gate before finishing: {GATE}. Act on a FAIL. "
+              "Re-review after fixes with --review --resume <review conversation id>. "
+              "If the change is trivial (typo, wording, a memory or note file), "
+              "reply in one line why the gate is skipped instead.")
+    return {"decision": "block", "reason": reason}
+
+
+def main() -> None:
+    try:
+        result = verdict(json.loads(sys.stdin.buffer.read().decode("utf-8", "replace")))
+    except Exception:
+        return
+    if result:
+        sys.stdout.write(json.dumps(result))
+
+
+if __name__ == "__main__":
+    main()
+    sys.exit(0)

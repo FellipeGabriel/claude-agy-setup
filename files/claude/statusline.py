@@ -3,7 +3,7 @@
 
   session │ Claude model · context of THIS session · folder
           │ └ agy activity in this Claude session (only once agy ran)
-   limits │ Claude / agy Gemini / agy Claude-GPT: 5h + weekly usage and reset
+   limits │ Claude / agy Gemini: 5h + weekly usage and reset
 
 Responsive: on wide terminals a small braille-rendered black hole fills the right
 side (its disk warms up as the Claude 5h window fills); on narrow ones it hides.
@@ -35,6 +35,7 @@ REFRESH_EVERY = 90         # s: baseline `agy usage` poll (catches use from othe
 REFRESH_MIN_GAP = 12       # s: never poll faster than this, even while agy is busy
 MODELS_EVERY = 24 * 3600   # s between `agy models` checks
 LOCK_STALE = 90
+NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # subprocess.CREATE_NO_WINDOW: agy.exe gets no console
 
 # ------------------------------------------------------------------ palette (truecolor)
 R, BOLD = "\033[0m", "\033[1m"
@@ -67,7 +68,7 @@ def read_json(p):
 def run_agy(*args):
     import subprocess
     r = subprocess.run(["agy", *args], capture_output=True, text=True, encoding="utf-8",
-                       timeout=60, stdin=subprocess.DEVNULL)
+                       timeout=60, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
     return r.stdout
 
 
@@ -156,7 +157,7 @@ def maybe_spawn_refresh(cache):
     kw = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
     args = [sys.executable, os.path.abspath(__file__), "--refresh-agy"]
     if os.name == "nt":
-        base = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+        base = subprocess.CREATE_NEW_PROCESS_GROUP | NO_WINDOW
         for flags in (base | 0x01000000, base):  # CREATE_BREAKAWAY_FROM_JOB if allowed
             try:
                 subprocess.Popen(args, creationflags=flags, **kw)
@@ -565,8 +566,9 @@ def main():
     cache = read_json(CACHE)
     maybe_spawn_refresh(cache)
     models = (cache or {}).get("models", {})
-    groups = (cache or {}).get("groups") or []
-    LW = 15   # label column shared by every row: "agy Claude/GPT "
+    groups = [g for g in (cache or {}).get("groups") or []      # agy runs Gemini only: hide the Claude/GPT pool
+              if not re.search(r"claude|gpt", g.get("name", ""), re.IGNORECASE)]
+    LW = 15   # label column shared by every row
 
     # ---------------- session: one row per agent, same columns
     model = (d.get("model") or {}).get("display_name", "Claude")
@@ -611,8 +613,7 @@ def main():
         limits.append(f"{C_CLAUDE}{pad('Claude', LW)}{R}{C_MUTED}shows after the first reply{R}")
     for g in groups:
         gname = g.get("name", "?")
-        short = ("Gemini" if gname.lower().startswith("gemini")
-                 else "Claude/GPT" if "claude" in gname.lower() else gname[:10])
+        short = "Gemini" if gname.lower().startswith("gemini") else gname[:10]
         b = {x.get("window"): x for x in g.get("buckets", [])}
         def used(w):
             x = b.get(w)

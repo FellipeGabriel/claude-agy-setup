@@ -27,7 +27,8 @@ MAX_TOOL_LINES = 25
 ARGV_PROMPT_MAX = 8000         # longer prompts go through stdin (Windows command-line limit)
 CTX_COMPACT_HINT = 120_000     # suggest /compact when an agy conversation gets this big
 USAGE_CACHE = Path.home() / ".claude" / "cache" / "agy-usage.json"  # written by the status line
-POOL_LIMITS = {"claude": 98.0, "gemini": 90.0}  # % used per pool before a --model list skips it
+POOL_LIMITS = {"gemini": 90.0}  # % used per pool before a model is skipped (exit 3 when none is left)
+NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0  # no console flash for child processes
 REVIEW_MODEL = "gemini-4-neon-high"
 REVIEW_GATE = Path(__file__).with_name("review_gate.md")
 RECOVERY_PROMPT = ("A tool call was denied: that command is not on your allow-list in this headless run. Do not retry "
@@ -35,6 +36,23 @@ RECOVERY_PROMPT = ("A tool call was denied: that command is not on your allow-li
                    "(no `;`, pipes or variables). Finish the task, run the checks the brief asked for, and give your "
                    "final answer.")
 QUOTA_RE = re.compile(r"resource_exhausted|quota|rate[ -]limit|\b429\b|exhausted", re.IGNORECASE)
+
+
+def disallowed_models(spec: str | None, default: str | None = None) -> list[str]:
+    """Models agy must not run (any Claude or GPT): from a --model value (one slug or a comma list), or agy's
+    default model (slug or display name) when the value names none."""
+    models = [m.strip() for m in (spec or "").split(",") if m.strip()] or ([default] if default else [])
+    return [m for m in models if "claude" in m.lower() or "gpt" in m.lower()]
+
+
+def model_slug(name: str) -> str:
+    """agy slug for a model name: 'Gemini 4 Neon (Medium)' -> 'gemini-4-neon-medium'; slugs pass through."""
+    return re.sub(r"[^a-z0-9.]+", "-", name.lower()).strip("-")
+
+
+def native_fallback(review: bool) -> str:
+    """Native model that takes over a run whose agy pool ran out: reviews need high, other work medium."""
+    return "opus high" if review else "opus medium"
 
 
 def is_quota_error(text: str) -> bool:
@@ -70,13 +88,9 @@ def pick_model(candidates: list[str], groups: list[dict], limits: dict[str, floa
     """First candidate whose quota group is under its pool's limit (% used) in every window; plus skip reasons."""
     skipped = []
     for slug in candidates:
-        s = slug.lower()
-        pool = "claude" if ("claude" in s or "gpt" in s) else "gemini"
+        pool = "gemini"
         limit_pct = limits[pool]
-        if pool == "claude":
-            group = next((g for g in groups if "Claude" in g.get("name", "")), None)
-        else:
-            group = next((g for g in groups if g.get("name", "").startswith("Gemini")), None)
+        group = next((g for g in groups if g.get("name", "").startswith("Gemini")), None)
         full = [f"{b.get('window')} {(1 - b.get('remaining_fraction', 1)) * 100:.0f}% used"
                 for b in (group or {}).get("buckets", [])
                 if (1 - b.get("remaining_fraction", 1)) * 100 >= limit_pct]
@@ -96,7 +110,7 @@ def usage_groups():
         pass
     try:
         r = subprocess.run([shutil.which("agy") or "agy", "usage", "--json"], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=60, stdin=subprocess.DEVNULL)
+                           encoding="utf-8", errors="replace", timeout=60, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
         return json.loads(r.stdout)["command"]["data"]["groups"]
     except Exception:
         return []
@@ -145,7 +159,7 @@ def run_agy(built, cwd, log, state, save_state):
     # stdin must be closed: agy can block forever on an open stdin pipe. A stream-json payload is written, then closed.
     proc = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE if payload else subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
-                            errors="replace")
+                            errors="replace", creationflags=NO_WINDOW)
     if payload:
         proc.stdin.write(payload)
         proc.stdin.close()
@@ -229,7 +243,7 @@ def short(v, n=120):
 def git_status(cwd):
     try:
         r = subprocess.run(["git", "status", "--porcelain"], cwd=cwd, capture_output=True,
-                           text=True, timeout=20, stdin=subprocess.DEVNULL)
+                           text=True, timeout=20, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
         return set(r.stdout.splitlines()) if r.returncode == 0 else None
     except Exception:
         return None
@@ -242,12 +256,12 @@ def main():
     p.add_argument("--mode", default=None, choices=["plan", "accept-edits", "auto"],
                    help="plan = read-only (default with --review); accept-edits = may edit files (default); "
                         "auto = agy decides (personal accounts)")
-    p.add_argument("--model", help="agy model slug, see `agy models` (e.g. gemini-4-neon-high, claude-sonnet-5-5-medium); "
+    p.add_argument("--model", help="agy model slug, see `agy models` (e.g. gemini-4-neon-high, gemini-4-neon-medium); "
                                    "a comma-separated list picks the first whose quota pool is under its limit "
                                    f"(default {REVIEW_MODEL} with --review)")
     p.add_argument("--pool-limit", type=float, default=None,
-                   help="with a --model list: skip a model once its pool is this %% used in either window "
-                        "(default: claude/gpt pool 98, gemini pool 90; this flag overrides both)")
+                   help="skip a model once its pool is this %% used in either window; exit 3 when every "
+                        "model is skipped (default: gemini pool 90)")
     p.add_argument("--review", action="store_true",
                    help="strict review gate: prepend review_gate.md to the prompt; defaults to "
                         f"--model {REVIEW_MODEL} and --mode plan")
@@ -272,6 +286,12 @@ def main():
     a.mode = a.mode or ("plan" if a.review else "accept-edits")
     if a.review and not a.model:
         a.model = REVIEW_MODEL
+    candidates = [m.strip() for m in (a.model or "").split(",") if m.strip()]
+    agy_default = None if candidates else default_model()  # agy runs its own default when --model names none
+    banned = disallowed_models(a.model, agy_default)
+    if banned:
+        print(f"model not allowed in agy: {banned[0]}. Use a native Claude subagent instead.")
+        sys.exit(2)
 
     if a.prompt_file:
         prompt = Path(a.prompt_file).read_text(encoding="utf-8")
@@ -300,18 +320,16 @@ def main():
                       "installed in this agy; read a principle's SKILL.md only when you apply it).\n\n"
                       + prompt.strip())
     pick_line = None
-    if a.model and "," in a.model:
-        candidates = [m.strip() for m in a.model.split(",") if m.strip()]
-        if len(candidates) > 1:
-            limits = dict(POOL_LIMITS) if a.pool_limit is None else dict.fromkeys(POOL_LIMITS, a.pool_limit)
-            chosen, skipped = pick_model(candidates, usage_groups(), limits)
-            if not chosen:
-                print(f"agy pools exhausted: {'; '.join(skipped)}; run this work natively")
-                sys.exit(3)
+    checked = candidates or ([model_slug(agy_default)] if agy_default else [])  # unknown default: no check
+    if checked:
+        limits = dict(POOL_LIMITS) if a.pool_limit is None else dict.fromkeys(POOL_LIMITS, a.pool_limit)
+        chosen, skipped = pick_model(checked, usage_groups(), limits)
+        if not chosen:
+            print(f"agy pools exhausted: {'; '.join(skipped)}; run this work natively")
+            sys.exit(3)
+        if len(checked) > 1:
             pick_line = f"model pick: {chosen} (skipped: {'; '.join(skipped) or 'none'})"
-            a.model = chosen
-        else:
-            a.model = candidates[0] if candidates else None
+    a.model = chosen if candidates else None  # None: agy keeps its own default
 
     cwd = str(Path(a.cwd).resolve())
     before = git_status(cwd)
@@ -412,7 +430,7 @@ def main():
     if result.get("status") != "SUCCESS" and is_quota_error(err_text + "\n" + stderr):
         print("\n".join([
             "",
-            "HANDOFF: agy pool exhausted mid-run; continue natively (Agent tool, opus medium).",
+            f"HANDOFF: agy pool exhausted mid-run; continue natively (Agent tool, {native_fallback(a.review)}).",
             f"conversation_id: {conv_id or result.get('conversation_id')}",
             "files written: " + (", ".join(dict.fromkeys(files)) or "(none)"),
             "git status delta: " + ("unknown" if changed is None else ", ".join(changed) or "(none)"),

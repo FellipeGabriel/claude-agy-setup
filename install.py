@@ -89,17 +89,36 @@ def copy_payload(home: Path, dry_run: bool) -> None:
     home_fwd = home.as_posix()
     for sub, dest in (("claude", home / ".claude"), ("gemini", home / ".gemini")):
         root = PAYLOAD / sub
-        for src in sorted(p for p in root.rglob("*") if p.is_file()):
+        for src in sorted(p for p in root.rglob("*") if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"):
             target = dest / src.relative_to(root)
             status = write_if_changed(target, render(src, home_fwd), dry_run)
             say(f"{status:9s}  {target.as_posix()}")
 
 
-def statusline_command(home: Path) -> str:
-    script = (home / ".claude" / "statusline.py").as_posix()
+def script_command(home: Path, *parts: str) -> str:
+    script = home.joinpath(".claude", *parts).as_posix()
     if any(ch.isspace() for ch in script):
         script = f'"{script}"'
     return f"python -I -S {script}"
+
+
+def statusline_command(home: Path) -> str:
+    return script_command(home, "statusline.py")
+
+
+def add_review_gate_hook(settings: dict, home: Path) -> None:
+    if not isinstance(settings.get("hooks"), dict):
+        settings["hooks"] = {}
+    stop = settings["hooks"].get("Stop")
+    if not isinstance(stop, list):
+        stop = settings["hooks"]["Stop"] = []
+    for entry in stop:
+        hooks = entry.get("hooks") if isinstance(entry, dict) else None
+        for hook in hooks if isinstance(hooks, list) else ():
+            if isinstance(hook, dict) and "agy_review_gate.py" in str(hook.get("command", "")):
+                return
+    stop.append({"hooks": [{"type": "command",
+                            "command": script_command(home, "hooks", "agy_review_gate.py")}]})
 
 
 def merge_settings(home: Path, dry_run: bool) -> None:
@@ -125,6 +144,7 @@ def merge_settings(home: Path, dry_run: bool) -> None:
         "source": {"source": "github", "repo": "cursor/plugins"}
     }
     merged["enabledPlugins"]["pstack@cursor-plugins"] = True
+    add_review_gate_hook(merged, home)
     if path.exists() and merged == data:
         say(f"unchanged  {path.as_posix()}")
         return

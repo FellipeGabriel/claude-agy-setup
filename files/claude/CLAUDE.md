@@ -7,10 +7,13 @@ Reply in the user's language (Brazilian Portuguese unless they switch).
 - Model per role: `~/.claude/rules/pstack-models.md` (read it if its lines aren't in context). Fable is not on this plan. Opus at medium; high only for hard calls.
 - Team roles (details in the rules file):
   - This session (native Claude) orchestrates.
-  - agy Claude Opus 5.5 is the workhorse. It always runs Opus and drains its pool to 98%.
-  - agy Gemini Neon high is the quality gate (`--review`). It distrusts claims and demands proof. Never give it grunt work.
-  - When agy's Claude pool is spent, before a run (exit 3) or mid-run (exit 4 HANDOFF), the work moves to native Opus medium. Native Sonnet is the last resort.
+  - Native Opus medium subagents do the heavy work. Native Sonnet is the last resort.
+  - agy runs Gemini only. Gemini Neon high is the quality gate (`--review`) and the judge. It distrusts claims and demands proof. Never give it grunt work.
   - Every `agy …` role runs via the agy skill and is never silently dropped.
+- Use agy without being asked, once per need:
+  - Review gate before finishing any task that changed code, rules, configs, verification, hooks or skills. A Stop hook enforces it.
+  - Second opinion (`--mode plan`, Gemini Neon high) on a design fork or an unproven root cause.
+  - Example of the failure to avoid: editing three files, running the tests yourself, and replying "done" without the gate.
 - Every subagent kickoff starts with `Read <poteto-mode folder>/worker.md before anything else.` For agy runs, the agy wrapper inlines worker.md automatically.
 
 ## Token economy
