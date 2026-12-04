@@ -48,7 +48,8 @@ assert agy.disallowed_models(GEMINI, "claude-opus-5-5-medium") == [], "an explic
 assert agy.model_slug("Gemini 4 Neon (Medium)") == GEMINI_MED
 assert agy.model_slug(GEMINI) == GEMINI
 
-assert agy.native_fallback(True) == "opus high" and agy.native_fallback(False) == "opus medium"
+assert agy.REVIEW_MODEL == GEMINI_MED, agy.REVIEW_MODEL
+assert agy.native_fallback(True) == "opus medium" and agy.native_fallback(False) == "sonnet medium"
 
 if os.name == "nt":
     assert agy.NO_WINDOW == subprocess.CREATE_NO_WINDOW != 0, agy.NO_WINDOW

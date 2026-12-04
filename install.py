@@ -137,13 +137,20 @@ def merge_settings(home: Path, dry_run: bool) -> None:
         "command": statusline_command(home),
         "refreshInterval": 2,
     }
-    for key in ("extraKnownMarketplaces", "enabledPlugins"):
+    for key in ("extraKnownMarketplaces", "enabledPlugins", "modelSettings"):
         if not isinstance(merged.get(key), dict):
             merged[key] = {}
     merged["extraKnownMarketplaces"]["cursor-plugins"] = {
         "source": {"source": "github", "repo": "cursor/plugins"}
     }
     merged["enabledPlugins"]["pstack@cursor-plugins"] = True
+    for model_id in ("claude-opus-5-5", "claude-sonnet-5-5"):
+        entry = merged["modelSettings"].get(model_id)
+        if not isinstance(entry, dict):
+            entry = {}
+        entry["effortLevel"] = "medium"
+        entry["autoCompactWindow"] = 200000
+        merged["modelSettings"][model_id] = entry
     add_review_gate_hook(merged, home)
     if path.exists() and merged == data:
         say(f"unchanged  {path.as_posix()}")

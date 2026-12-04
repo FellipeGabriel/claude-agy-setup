@@ -29,7 +29,7 @@ CTX_COMPACT_HINT = 120_000     # suggest /compact when an agy conversation gets 
 USAGE_CACHE = Path.home() / ".claude" / "cache" / "agy-usage.json"  # written by the status line
 POOL_LIMITS = {"gemini": 90.0}  # % used per pool before a model is skipped (exit 3 when none is left)
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0  # no console flash for child processes
-REVIEW_MODEL = "gemini-4-neon-high"
+REVIEW_MODEL = "gemini-4-neon-medium"
 REVIEW_GATE = Path(__file__).with_name("review_gate.md")
 RECOVERY_PROMPT = ("A tool call was denied: that command is not on your allow-list in this headless run. Do not retry "
                    "or rephrase it. Commands that are on the allow-list still work: use them as single plain commands "
@@ -51,8 +51,8 @@ def model_slug(name: str) -> str:
 
 
 def native_fallback(review: bool) -> str:
-    """Native model that takes over a run whose agy pool ran out: reviews need high, other work medium."""
-    return "opus high" if review else "opus medium"
+    """Native model that takes over a run whose agy pool ran out: reviews use opus medium, other work sonnet medium."""
+    return "opus medium" if review else "sonnet medium"
 
 
 def is_quota_error(text: str) -> bool:
