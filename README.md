@@ -51,7 +51,7 @@ O instalador pode ser rodado de novo sem risco. Se nada mudou, ele relata tudo c
 | `files/claude/hooks/agy_review_gate.py` | `~/.claude/hooks/agy_review_gate.py` | hook `Stop`: não deixa encerrar um turno que editou arquivos sem o portão do agy |
 | `files/gemini/config/rules/pstack.md` | `~/.gemini/config/rules/pstack.md` | regra global do agy: pstack em tarefas de engenharia |
 | `files/pstack-agy/antigravity.md` | `~/.gemini/config/plugins/pstack/docs/harness/antigravity.md` | tradução dos nomes do Cursor para as ferramentas do agy |
-| (merge) | `~/.claude/settings.json` | `statusLine`, hook `Stop`, `modelSettings` (`effortLevel: medium`, `autoCompactWindow: 120k` em Opus e Sonnet), marketplace `cursor-plugins`, plugin `pstack` habilitado |
+| (merge) | `~/.claude/settings.json` | `statusLine`, hook `Stop`, `modelSettings` (`effortLevel: medium`, `autoCompactWindow: 200k` em Opus e Sonnet), marketplace `cursor-plugins`, plugin `pstack` habilitado |
 | (comandos) | Claude Code | `claude plugin marketplace add cursor/plugins` e `claude plugin install pstack@cursor-plugins` |
 | (comandos) | agy | instala uma cópia ajustada do pstack (`agy plugin install`) |
 

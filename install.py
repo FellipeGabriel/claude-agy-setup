@@ -149,7 +149,7 @@ def merge_settings(home: Path, dry_run: bool) -> None:
         if not isinstance(entry, dict):
             entry = {}
         entry["effortLevel"] = "medium"
-        entry["autoCompactWindow"] = 120000
+        entry["autoCompactWindow"] = 200000
         merged["modelSettings"][model_id] = entry
     add_review_gate_hook(merged, home)
     if path.exists() and merged == data:
