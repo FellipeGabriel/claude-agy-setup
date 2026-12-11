@@ -65,7 +65,7 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(len(gate_entries(data)), 1)
         for model_id in ("claude-opus-5-5", "claude-sonnet-5-5"):
             self.assertEqual(data["modelSettings"][model_id]["effortLevel"], "medium")
-            self.assertEqual(data["modelSettings"][model_id]["autoCompactWindow"], 200000)
+            self.assertEqual(data["modelSettings"][model_id]["autoCompactWindow"], 120000)
 
     def test_modified_payload_is_backed_up(self) -> None:
         self.assertOk(install(self.home))

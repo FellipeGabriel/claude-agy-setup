@@ -1,12 +1,12 @@
 ---
 name: agy
-description: Google Antigravity CLI (agy) running Gemini 4 Neon headless as the team's quality gate and second opinion. Use it WITHOUT being asked: (1) before finishing any task that changed code, rules, configs, verification, hooks or skills, run the review gate (--review), which a Stop hook enforces; (2) on a design fork with 2+ viable approaches or an unproven root cause, ask it for a second opinion; (3) as the arena or interrogate judge. Also use it when the user mentions agy, Antigravity or Gemini.
+description: Google Antigravity CLI (agy) running Gemini 4 Neon headless as the team's quality gate and second opinion. Use it WITHOUT being asked: (1) before finishing a task whose changes reach 50+ lines, 3+ files or a sensitive path (hooks, settings, rules, skills, CLAUDE.md, CI, migrations), run the review gate (--review), which a Stop hook enforces; (2) on a design fork with 2+ viable approaches or an unproven root cause, ask it for a second opinion; (3) as the arena or interrogate judge. Also use it when the user mentions agy, Antigravity or Gemini.
 argument-hint: "[what to review or judge]"
 ---
 
 # agy: Gemini quality gate and second opinion
 
-agy runs **Gemini models only**. The wrapper refuses `claude-*` and `gpt-*` slugs (exit 2). Heavy coding goes to native Sonnet medium subagents (escalating to Opus medium only when needed), never to agy.
+agy runs **Gemini models only**. The wrapper refuses `claude-*` and `gpt-*` slugs (exit 2). Coding is done by the native Claude session (Opus medium), delegating only bulk work to Sonnet medium subagents, never to agy.
 
 Run agy only through the wrapper. It calls the unmodified official binary in headless mode, which Antigravity's terms (cl. 6) allow. Never touch agy credentials in `~/.gemini`, call Antigravity endpoints, patch agy, or use it as a turn-by-turn model proxy.
 
@@ -19,7 +19,7 @@ python "__HOME__/.claude/skills/agy/scripts/agy_task.py" --cwd <repo> --model ge
 
 | situation | call |
 |---|---|
-| You changed code, rules, configs, verification, hooks or skills, and are about to finish | `--review` (`gemini-4-neon-medium`, plan mode). A `Stop` hook blocks finishing until you do. For a truly trivial change, say why in one line instead. |
+| Your changes this turn reach 50+ lines, 3+ files or a sensitive path, and you are about to finish | `--review` (`gemini-4-neon-medium`, plan mode). A `Stop` hook blocks finishing until you do; smaller changes pass without review. |
 | Design fork (2+ viable approaches), or a root cause you can't prove yet | `--model gemini-4-neon-medium --mode plan`: ask it to pick, attack your premise, and say what would settle it |
 | Critical security, data migration, or subtle concurrency review | `--review --model gemini-4-neon-high` (explicit escalation only) |
 | pstack arena or interrogate | the judge and reviewer seats in `~/.claude/rules/pstack-models.md` |

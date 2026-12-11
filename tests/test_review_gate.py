@@ -32,7 +32,12 @@ def tool_result() -> dict:
     return {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "x", "content": "ok"}]}}
 
 
+BIG = "\n".join(f"line {i}" for i in range(60))  # above the gate's MIN_LINES
+
+
 def call(name: str, **args) -> dict:
+    if name in ("Edit", "Write") and not {"old_string", "new_string", "content"} & args.keys():
+        args["content"] = BIG
     return {"type": "assistant",
             "message": {"content": [{"type": "tool_use", "id": "x", "name": name, "input": args}]}}
 
@@ -138,7 +143,8 @@ class ReviewGateTest(unittest.TestCase):
 
     def test_subagent_bash_heredoc_write_blocks(self) -> None:
         cmd = "python - <<'EOF'\nfrom pathlib import Path\nPath('C:/repo/a.py').write_text('x')\nEOF"
-        self.write_subagent([side(call("Bash", command=cmd), "2020-01-01T10:01:00.000Z")])
+        self.write_subagent([side(call("Bash", command=cmd), "2020-01-01T10:01:00.000Z"),
+                             side(call("Bash", command=cmd), "2020-01-01T10:01:30.000Z")])
         out = self.run_hook([at(prompt(), T0)])
         self.assertBlocks(out, "bash: python -")
 
@@ -161,9 +167,9 @@ class ReviewGateTest(unittest.TestCase):
         self.write_subagent([side(call("Edit", file_path="C:/repo/old.py"), "2019-12-31T10:00:00.000Z")])
         self.assertEqual(self.run_hook([at(prompt(), T0)]), "")
 
-    def test_delegating_agent_spawn_blocks(self) -> None:
+    def test_agent_spawn_alone_passes(self) -> None:
         out = self.run_hook([prompt(), call("Agent", subagent_type="pstack:poteto-agent", prompt="x")])
-        self.assertBlocks(out, "subagent pstack:poteto-agent")
+        self.assertEqual(out, "")
 
     def test_explore_spawn_passes(self) -> None:
         out = self.run_hook([prompt(), call("Agent", subagent_type="Explore", prompt="find x")])
@@ -201,7 +207,8 @@ class ReviewGateTest(unittest.TestCase):
                     "perl -pi -e 's/a/b/' a.py", "git diff | tee C:/repo/d.txt",
                     "Get-Content a | Out-File C:/repo/b.txt"]:
             with self.subTest(cmd=cmd):
-                self.assertBlocks(self.run_hook([prompt(), call("Bash", command=cmd)]), "bash: ")
+                twice = [prompt(), call("Bash", command=cmd), call("Bash", command=cmd)]
+                self.assertBlocks(self.run_hook(twice), "bash: ")
 
     def test_review_with_redirect_is_not_work(self) -> None:
         out = self.run_hook([prompt(), call("Edit", file_path="C:/repo/a.py"),
@@ -236,8 +243,67 @@ class ReviewGateTest(unittest.TestCase):
                 self.assertEqual(self.run_hook([prompt(), call("Bash", command=cmd)]), "")
 
     def test_plain_redirect_to_repo_blocks(self) -> None:
-        out = self.run_hook([prompt(), call("Bash", command="echo hi > C:/repo/out.txt")])
+        cmd = "echo hi > C:/repo/out.txt"
+        out = self.run_hook([prompt(), call("Bash", command=cmd), call("Bash", command=cmd)])
         self.assertBlocks(out, "bash: echo hi")
+
+    def test_small_edit_passes(self) -> None:
+        out = self.run_hook([prompt(), call("Edit", file_path="C:/repo/a.py", old_string="a", new_string="b\nc"),
+                             call("Bash", command="sed -i 's/a/b/' C:/repo/b.py")])
+        self.assertEqual(out, "")
+
+    def test_lines_add_up_across_edits(self) -> None:
+        half = "\n".join(["x"] * 26)
+        out = self.run_hook([prompt(), call("Edit", file_path="C:/repo/a.py", old_string="a", new_string=half),
+                             call("Edit", file_path="C:/repo/a.py", old_string="b", new_string=half)])
+        self.assertBlocks(out, "C:/repo/a.py", "~52 lines")
+
+    def test_three_small_files_block(self) -> None:
+        out = self.run_hook([prompt()] + [call("Edit", file_path=f"C:/repo/{n}.py", old_string="a", new_string="b")
+                                          for n in "xyz"])
+        self.assertBlocks(out, "C:/repo/z.py")
+
+    def test_small_sensitive_edit_blocks(self) -> None:
+        for path in ["C:/u/.claude/settings.json", "C:/repo/hooks/gate.py", "C:/repo/CLAUDE.md",
+                     "C:/repo/.github/workflows/ci.yml", "C:/repo/db/migrations/001.sql"]:
+            with self.subTest(path=path):
+                out = self.run_hook([prompt(), call("Edit", file_path=path, old_string="a", new_string="b")])
+                self.assertBlocks(out, path)
+
+    def test_small_sensitive_bash_write_blocks(self) -> None:
+        out = self.run_hook([prompt(), call("Bash", command="sed -i 's/a/b/' C:/u/.claude/rules/m.md")])
+        self.assertBlocks(out, "bash: sed")
+
+    def test_writes_through_assigned_variable_to_scratchpad_pass(self) -> None:
+        for cmd in ['S="C:/u/AppData/Local/Temp/claude/s/1/scratchpad"; cat > "$S/brief.md" <<\'EOF\'\nx\nEOF',
+                    "D=/tmp/w && echo x > ${D}/n.txt",
+                    '$S = "C:\\x\\scratchpad"; Set-Content "$S\\b.md" "x"']:
+            with self.subTest(cmd=cmd):
+                twice = [prompt(), call("Bash", command=cmd), call("Bash", command=cmd)]
+                self.assertEqual(self.run_hook(twice), "")
+
+    def test_multiedit_lines_count(self) -> None:
+        edits = [{"old_string": "a", "new_string": "\n".join(["x"] * 30)} for _ in range(2)]
+        out = self.run_hook([prompt(), call("MultiEdit", file_path="C:/repo/a.py", edits=edits)])
+        self.assertBlocks(out, "C:/repo/a.py", "~60 lines")
+
+    def test_reassigned_or_embedded_variables_are_not_expanded(self) -> None:
+        for cmd in ["S=C:/repo/app.py; cat > \"$S\" <<'EOF'\nS = \"/tmp/default\"\nEOF",
+                    "F=C:/repo/a.py; echo x > \"$F\"; F=/tmp/b.txt; echo y > \"$F\"",
+                    "echo 'S=/tmp/x'; echo hi > $S/a.py"]:
+            with self.subTest(cmd=cmd):
+                twice = [prompt(), call("Bash", command=cmd), call("Bash", command=cmd)]
+                self.assertBlocks(self.run_hook(twice), "bash: ")
+
+    def test_relative_sensitive_shell_write_blocks(self) -> None:
+        for cmd in ["sed -i 's/50/500/' hooks/agy_review_gate.py", "echo x >> CLAUDE.md",
+                    "echo y > .github/workflows/ci.yml", "sed -i 's/a/b/' settings.json"]:
+            with self.subTest(cmd=cmd):
+                self.assertBlocks(self.run_hook([prompt(), call("Bash", command=cmd)]), "bash: ")
+
+    def test_large_heredoc_write_blocks(self) -> None:
+        cmd = "cat > C:/repo/big.py <<'EOF'\n" + BIG + "\nEOF"
+        self.assertBlocks(self.run_hook([prompt(), call("Bash", command=cmd)]), "bash: cat")
 
     def test_utf8_stdin_still_blocks(self) -> None:
         out = self.run_hook([prompt(), call("Edit", file_path="C:/repo/a.py")], message="Á Í ”")
