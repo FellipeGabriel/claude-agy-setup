@@ -11,6 +11,8 @@ from pathlib import Path
 
 HOOK = Path(__file__).resolve().parent.parent / "files" / "claude" / "hooks" / "agy_review_gate.py"
 REVIEW = 'python "C:/h/.claude/skills/agy/scripts/agy_task.py" --review --cwd C:/repo --prompt-file b.md'
+CODEX_REVIEW = 'python "C:/h/.claude/skills/codex/scripts/codex_task.py" --review --cwd C:/repo --prompt-file b.md'
+CODEX_INVESTIGATE = 'python "C:/h/.claude/skills/codex/scripts/codex_task.py" --investigate --cwd C:/repo --prompt-file b.md'
 
 
 T0 = "2020-01-01T10:00:00.000Z"
@@ -308,6 +310,31 @@ class ReviewGateTest(unittest.TestCase):
     def test_utf8_stdin_still_blocks(self) -> None:
         out = self.run_hook([prompt(), call("Edit", file_path="C:/repo/a.py")], message="Á Í ”")
         self.assertBlocks(out, "C:/repo/a.py")
+
+    def test_codex_review_clears_work(self) -> None:
+        out = self.run_hook([prompt(), call("Edit", file_path="C:/repo/a.py", new_string=BIG),
+                             call("Bash", command=CODEX_REVIEW)])
+        self.assertEqual(out, "")
+
+    def test_codex_investigate_does_not_clear_work(self) -> None:
+        out = self.run_hook([prompt(), call("Edit", file_path="C:/repo/a.py", new_string=BIG),
+                             call("Bash", command=CODEX_INVESTIGATE)])
+        self.assertBlocks(out, "C:/repo/a.py")
+
+    def test_mentions_of_codex_review_do_not_clear_work(self) -> None:
+        for cmd in ['git commit -m "support codex_task.py --review"',
+                    "echo 'python codex_task.py --review'",
+                    'python -c "import codex_task" codex_task.py --review',
+                    "python check_codex_task.py --review",
+                    "python check_agy_task.py --review",
+                    "python codex_task.py --review --help",
+                    "python --help codex_task.py --review",
+                    "python codex_task.py --review --investigate x",
+                    "python codex_task.py --investigate -- --review"]:
+            with self.subTest(cmd=cmd):
+                out = self.run_hook([prompt(), call("Edit", file_path="C:/repo/a.py", new_string=BIG),
+                                     call("Bash", command=cmd)])
+                self.assertBlocks(out, "C:/repo/a.py")
 
 
 if __name__ == "__main__":

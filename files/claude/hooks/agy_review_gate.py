@@ -1,9 +1,10 @@
-"""Claude Code Stop hook: block the stop when this turn did a big or sensitive change after the last agy review.
+"""Claude Code Stop hook: block the stop when this turn did a big or sensitive change after the last review gate.
 
 The turn starts at the last real human prompt. Events come from the main transcript after it and from
 every subagent transcript line stamped at or after it. WORK is a file edit or a shell command that writes
 files (a subagent counts through its own transcript, not its spawn); a REVIEW (a shell segment that runs
-agy_task.py --review, not a mere mention in quotes, comments or heredocs) clears the work before it.
+agy_task.py --review or codex_task.py --review, not a mere mention in quotes, comments or heredocs) clears
+the work before it.
 The pending work blocks only when it reaches MIN_LINES changed lines, MIN_FILES files, or touches a
 SENSITIVE path (hooks, settings, rules, skills, CLAUDE.md, CI workflows, migrations).
 """
@@ -26,6 +27,9 @@ NOT_PROMPT_PREFIXES = ("<task-notification>", "<system-reminder>", "<local-comma
 MAX_LISTED = 8
 GATE = ('python "__HOME__/.claude/skills/agy/scripts/agy_task.py" --review --cwd <repo> '
         '--prompt-file <brief with goal, success criteria, the diff, and evidence you ran yourself>')
+CODEX_GATE = ('python "__HOME__/.claude/skills/codex/scripts/codex_task.py" --review --cwd <repo> '
+              '--prompt-file <brief with goal, context/diff, constraints, and done_when>')
+REVIEW_SCRIPTS = ("agy_task.py", "codex_task.py")
 
 # Shell write heuristics. REDIRECT runs on scan()'s masked text and its "t" group names the target; for
 # the others every path-like token in the same segment (or heredoc body) is a possible target.
@@ -164,7 +168,7 @@ def segments(masked: str, plain: str):
 
 
 def invokes_review(masked: str, plain: str) -> bool:
-    """True when the segment runs agy_task.py, directly or via python, with a standalone --review."""
+    """True when the segment runs agy_task.py or codex_task.py, directly or via python, with a standalone --review."""
     tokens = [plain[m.start():m.end()].replace('"', "").replace("'", "")
               for m in re.finditer(r"\S+", masked)]
     i = 0
@@ -173,11 +177,22 @@ def invokes_review(masked: str, plain: str) -> bool:
     if i < len(tokens) and PYTHON_EXE.fullmatch(tokens[i].replace("\\", "/").rsplit("/", 1)[-1]):
         i += 1
         while i < len(tokens) and tokens[i].startswith("-"):
-            if tokens[i] in ("-c", "-m"):
+            if tokens[i] in ("-c", "-m", "-h", "--help", "-V", "--version"):
                 return False
             i += 2 if tokens[i] in ("-X", "-W") else 1
-    return (i < len(tokens) and tokens[i].lower().endswith("agy_task.py")
-            and "--review" in tokens[i + 1:])
+    if i >= len(tokens):
+        return False
+    base = tokens[i].replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if base not in REVIEW_SCRIPTS:
+        return False
+    rest = tokens[i + 1:]
+    if "--" in rest:
+        rest = rest[:rest.index("--")]
+    if "-h" in rest or "--help" in rest:
+        return False
+    if base == "codex_task.py" and "--investigate" in rest:
+        return False
+    return "--review" in rest
 
 
 def writes_files(masked: str, plain: str, bodies: list) -> bool:
@@ -328,10 +343,11 @@ def verdict(event: dict):
     listed = "\n".join(f"- {p}" for p in work[:MAX_LISTED])
     more = f"\n- ... and {len(work) - MAX_LISTED} more" if len(work) > MAX_LISTED else ""
     total = sum(n for n, _ in pending.values())
-    reason = (f"This turn changed ~{total} lines in {len(work)} file(s) without the agy review gate"
+    reason = (f"This turn changed ~{total} lines in {len(work)} file(s) without a review gate"
               f" (gate: >= {MIN_LINES} lines, >= {MIN_FILES} files, or a sensitive path):\n{listed}{more}\n"
-              f"Run the agy quality gate before finishing: {GATE}. Act on a FAIL. "
-              "Re-review after fixes with --review --resume <review conversation id>. "
+              f"Run the quality gate before finishing: {GATE} "
+              f"(or deterministic counterproof: {CODEX_GATE}). Act on a FAIL. "
+              "Re-review after fixes with --review --resume <review conversation/thread id>. "
               "If the change is trivial (typo, wording, a memory or note file), "
               "reply in one line why the gate is skipped instead.")
     return {"decision": "block", "reason": reason}

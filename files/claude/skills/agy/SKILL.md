@@ -61,7 +61,7 @@ It answers with blocking findings (`file:line`, failure scenario, smallest fix) 
 - `0` ok;
 - `1` failed;
 - `2` model not allowed;
-- `3` Gemini pool exhausted before starting: run the seat natively (`opus medium` for reviews, `sonnet medium` otherwise) and say so;
+- `3` Gemini pool exhausted before starting: fall back to `codex_task.py --review` (cross-vendor GPT-6.3 Astra medium) first, or run the seat natively (`opus medium` for reviews, `sonnet medium` otherwise) and say so;
 - `4` `HANDOFF`, the pool ran out mid-run: same fallback, and pass along the HANDOFF block.
 
 **Denied tool calls:** a run that ended empty after a denied tool call is retried once automatically (`auto-recovered`).

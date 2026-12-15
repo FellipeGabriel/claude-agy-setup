@@ -94,6 +94,10 @@ class InstallTest(unittest.TestCase):
         installed = Path(hook).read_text(encoding="utf-8")
         self.assertNotIn("__HOME__", installed)
         self.assertIn(self.home.as_posix(), installed)
+        codex_skill = (self.home / ".claude" / "skills" / "codex" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertNotIn("__HOME__", codex_skill)
+        self.assertIn(self.home.as_posix(), codex_skill)
+        self.assertTrue((self.home / ".claude" / "skills" / "codex" / "scripts" / "codex_task.py").is_file())
 
     def test_null_hooks_are_replaced(self) -> None:
         settings = self.home / ".claude" / "settings.json"

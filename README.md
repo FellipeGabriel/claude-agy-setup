@@ -1,11 +1,12 @@
-# Claude Code + Antigravity (agy) + pstack: configuração completa
+# Claude Code + Antigravity (agy) + Codex + pstack: configuração completa
 
-Este repositório recria numa máquina Windows o ambiente montado em 02/12/2026:
+Este repositório recria numa máquina Windows o ambiente de engenharia com 3 famílias de modelos (Anthropic + Google + OpenAI):
 
 - o **Claude Code (Opus medium)** faz o trabalho direto: planeja, codifica, testa e integra (o Opus resolve em menos tokens do que um delegado que começa do zero);
 - subagentes **Sonnet medium nativos** só entram em trabalho em massa ou paralelo que inundaria o contexto;
-- o **agy Gemini 4 Neon medium** é o portão de qualidade: revisa e julga com rigor, e entra **sozinho** em mudanças grandes ou sensíveis, garantido por um hook;
-- o **pstack** (o `poteto-mode`) entra em tarefas de engenharia substanciais nos dois harnesses;
+- o **Codex GPT-6.3 Astra medium** atua em sandbox `read-only` como **agente investigativo determinístico** (`--investigate`) para rastreamento de causa raiz, forense e impacto de migrações, e como **contraprova determinística** (`--review`) em lógica complexa, migrações ou fallback cross-vendor do `agy`;
+- o **agy Gemini 4 Neon medium** é o portão de qualidade padrão (`--review`), dá segunda opinião em bifurcações de design e atua como juiz; em mudanças grandes ou sensíveis, um hook `Stop` garante o portão de revisão (`agy --review` ou `codex --review`);
+- o **pstack** (o `poteto-mode`) entra em tarefas de engenharia substanciais nos harnesses;
 - uma **barra de status** mostra o contexto da sessão, os limites de 5h e da semana do Claude e do agy, e um buraco negro animado.
 
 Tudo é reproduzido com **um comando**. Os planos e modelos são os mesmos; só a máquina muda.
@@ -21,9 +22,10 @@ Tudo é reproduzido com **um comando**. Os planos e modelos são os mesmos; só 
 | **Claude Code**, plano Pro, Max ou Ultra | os campos `rate_limits` só existem em planos de assinatura | `claude --version` |
 | **Git for Windows** (inclui Git Bash) | o Claude Code roda os comandos da barra pelo Git Bash | `git --version` |
 | **Antigravity CLI (`agy`)**, com login feito | subagentes, cota e revisão | `agy usage` mostra as cotas |
+| **OpenAI Codex CLI (`codex`)**, com login feito | investigação determinística e contraprova (`gpt-6.3-astra`, effort `medium`) | `codex --version` e `codex doctor` |
 | **WezTerm** com **JetBrainsMono Nerd Font** e tema **Tokyo Night** | os donuts usam glifos Nerd Font; o buraco negro foi calibrado para essa fonte (célula 1:2,2) e esse fundo (`#1a1b26`) | `.wezterm.lua`: `config.font = wezterm.font_with_fallback({"JetBrainsMono Nerd Font"})`, `config.color_scheme = "Tokyo Night"` |
 
-O login no agy é feito uma vez, no modo interativo: rode `agy` e entre com a sua conta Google. O modo headless reaproveita esse login.
+O login no agy é feito uma vez, no modo interativo: rode `agy` e entre com a sua conta Google. No Codex, rode `codex login` uma vez (o modo headless `codex exec` reaproveita o login).
 
 ## 2. Instalação
 
@@ -48,7 +50,8 @@ O instalador pode ser rodado de novo sem risco. Se nada mudou, ele relata tudo c
 | `files/claude/CLAUDE.md` | `~/.claude/CLAUDE.md` | regra global: pstack sempre ativo e os papéis do time |
 | `files/claude/rules/pstack-models.md` | `~/.claude/rules/pstack-models.md` | modelo de cada papel do pstack, carregado em toda sessão |
 | `files/claude/skills/agy/**` | `~/.claude/skills/agy/**` | skill `/agy`, com o wrapper, a checagem e o texto do revisor |
-| `files/claude/hooks/agy_review_gate.py` | `~/.claude/hooks/agy_review_gate.py` | hook `Stop`: não deixa encerrar um turno que editou arquivos sem o portão do agy |
+| `files/claude/skills/codex/**` | `~/.claude/skills/codex/**` | skill `/codex`, com o wrapper (`gpt-6.3-astra` medium), prompts de investigação/revisão e checagem |
+| `files/claude/hooks/agy_review_gate.py` | `~/.claude/hooks/agy_review_gate.py` | hook `Stop`: não deixa encerrar um turno com mudança grande/sensível sem portão de revisão (`agy --review` ou `codex --review`) |
 | `files/gemini/config/rules/pstack.md` | `~/.gemini/config/rules/pstack.md` | regra global do agy: pstack em tarefas de engenharia |
 | `files/pstack-agy/antigravity.md` | `~/.gemini/config/plugins/pstack/docs/harness/antigravity.md` | tradução dos nomes do Cursor para as ferramentas do agy |
 | (merge) | `~/.claude/settings.json` | `statusLine`, hook `Stop`, `modelSettings` (`effortLevel: medium`, `autoCompactWindow: 200k` em Opus e Sonnet), marketplace `cursor-plugins`, plugin `pstack` habilitado |
@@ -66,7 +69,8 @@ O marcador `__HOME__` nos arquivos vira a pasta do usuário da máquina nova. Po
 | **Claude nativo Opus medium** (a sessão do Claude Code) | **faz o trabalho**: planeja, codifica, depura, testa, integra, escreve a documentação e decide no fim | `CLAUDE.md`, `settings.json` |
 | **Sonnet nativo medium** (subagentes `pstack:poteto-agent`) | **só trabalho em massa ou paralelo** (refactor mecânico grande, suíte de testes em muitos arquivos), com brief fechado, stop rule e `model`/`effort` explícitos | `CLAUDE.md`, `pstack-models.md` |
 | **`Explore` (Haiku low)** | varreduras só de leitura em muitos arquivos; poucos arquivos o Opus lê direto | `CLAUDE.md` |
-| **agy Gemini 4 Neon medium** | **o portão de qualidade** (`--review`): desconfia das afirmações, exige prova e dá `VERDICT: PASS/FAIL`. Também dá a segunda opinião em bifurcações de design, é o juiz do arena e um dos revisores do interrogate. **Nunca faz trabalho braçal.** Escalada para `gemini-4-neon-high` só em revisões críticas (segurança/migração/concorrência). O agy roda **só modelos Gemini**: o script recusa `claude-*` e `gpt-*` | `pstack-models.md`, `review_gate.md` |
+| **Codex GPT-6.3 Astra medium** (`codex_task.py`) | **investigador determinístico (`--investigate`) e contraprova (`--review`)** em sandbox `read-only`: rastreia causa raiz multi-arquivo, forense de runtime/trace, impacto de migrações e valida lógica complexa/máquinas de estado. Também serve de fallback cross-vendor quando a cota Gemini acaba, e entra nos painéis `arena` / `interrogate`. **Nunca faz trabalho braçal.** Roda só modelos GPT/Codex e esforço `low`/`medium`/`high` | `CLAUDE.md`, `pstack-models.md`, `skills/codex/` |
+| **agy Gemini 4 Neon medium** | **o portão de qualidade padrão** (`--review`): desconfia das afirmações, exige prova e dá `VERDICT: PASS/FAIL`. Também dá a segunda opinião em bifurcações de design, é juiz do arena e um dos revisores do interrogate. **Nunca faz trabalho braçal.** Escalada para `gemini-4-neon-high` só em revisões críticas (segurança/migração/concorrência). O agy roda **só modelos Gemini**: o script recusa `claude-*` e `gpt-*` | `pstack-models.md`, `review_gate.md` |
 | **Opus nativo high** (escalada) | só em casos raros e difíceis, dizendo o porquê | `pstack-models.md` |
 | Fable / `xhigh` | fora do plano / proibidos; nunca são usados | `pstack-models.md`, `CLAUDE.md` |
 
@@ -74,25 +78,30 @@ O marcador `__HOME__` nos arquivos vira a pasta do usuário da máquina nova. Po
 
 ```
 você ──> Claude nativo Opus medium (poteto-mode só em tarefa substancial)
+            │  (se bug complexo / demanda multi-arquivo / forense)
+            ├──> Codex GPT-6.3 Astra medium --investigate (read-only) ──> causa raiz + plano mínimo
             │  edita, roda os testes e coleta a evidência ele mesmo
             │  (subagente Sonnet medium só para trabalho em massa ou paralelo)
             ▼
         mudança >= 50 linhas, >= 3 arquivos ou caminho sensível?
             │ não -> responde direto, sem revisão
             ▼ sim
-        agy Gemini Neon medium --review ──> VERDICT: PASS | FAIL (só achados bloqueantes + provas)
-            │ FAIL -> corrige e re-review (--resume, máx 2 rodadas)
+        portão de revisão: agy Gemini Neon medium --review (padrão)
+                           OU Codex GPT-6.3 Astra medium --review (lógica complexa / migração / fallback)
+                           (ambos em mudanças críticas de segurança/migração/concorrência)
+            │ VERDICT: FAIL -> corrige e re-review (--resume, máx 2 rodadas)
             ▼
         Claude nativo integra e responde
 ```
 
-### Quando o agy entra sem você pedir
+### Quando o agy e o Codex entram sem você pedir
 
 | situação | o que acontece |
 |---|---|
-| o turno mudou **>= 50 linhas**, **>= 3 arquivos** ou um **caminho sensível** (hooks, settings, rules, skills, `CLAUDE.md`, CI, migrations) | **portão de revisão** antes de encerrar. O hook `Stop` (`agy_review_gate.py`) soma as linhas de cada `Edit`/`Write` (escrita via shell conta 25), ignora temp/scratchpad/memória (inclusive via variáveis como `$S/brief.md`) e só bloqueia acima do limite. Spawn de subagente não conta por si; contam as edições que ele faz. Mudanças menores passam sem revisão |
-| bifurcação de design ou causa raiz não provada | segunda opinião: `--model gemini-4-neon-medium --mode plan` |
-| arena / interrogate do pstack | Gemini é o juiz e um dos revisores |
+| bug complexo, demanda multi-arquivo desconhecida, forense de trace/runtime ou análise de impacto de migração | **investigação read-only** antes de editar: `codex_task.py --investigate` (`gpt-6.3-astra`, effort `medium`) |
+| o turno mudou **>= 50 linhas**, **>= 3 arquivos** ou um **caminho sensível** (hooks, settings, rules, skills, `CLAUDE.md`, CI, migrations) | **portão de revisão** antes de encerrar. O hook `Stop` (`agy_review_gate.py`) soma as linhas de cada `Edit`/`Write` (escrita via shell conta 25), ignora temp/scratchpad/memória (inclusive via variáveis como `$S/brief.md`) e só bloqueia acima do limite até rodar `agy_task.py --review` ou `codex_task.py --review`. Mudanças menores passam sem revisão |
+| bifurcação de design ou causa raiz não provada | segunda opinião: `agy --model gemini-4-neon-medium --mode plan` (ou `codex --investigate` se rastreamento determinístico de código resolver) |
+| arena / interrogate do pstack | painel cross-vendor com Gemini 4 Neon medium + GPT-6.3 Astra medium (+ Opus medium no interrogate) |
 
 O hook não gasta nada quando não há edição. Ele ignora arquivos temporários, o scratchpad e as memórias, e qualquer erro dele libera o turno, nunca trava.
 
@@ -155,6 +164,41 @@ Toda esta configuração fica dentro do permitido.
 
 ---
 
+## 4.5. Skill `codex` (Claude Code -> OpenAI Codex CLI / GPT-6.3 Astra)
+
+Arquivo: `~/.claude/skills/codex/scripts/codex_task.py`. Ele chama **o binário oficial `codex` sem modificação**, em modo headless (`codex exec -m gpt-6.3-astra -c 'model_reasoning_effort="medium"' -c 'approval_policy="never"' -s read-only --skip-git-repo-check --json -`).
+
+```bash
+python "~/.claude/skills/codex/scripts/codex_task.py" --cwd <repo> --investigate --prompt-file pergunta.md
+python "~/.claude/skills/codex/scripts/codex_task.py" --cwd <repo> --review --prompt-file review.md
+```
+
+### Melhores práticas da OpenAI para `gpt-6.3-astra` (`medium`)
+- **Por que `medium` effort:** benchmarks da OpenAI (Terminal-Bench 4.1 e Vals Code Migration) mostram `medium` como o ponto ideal de precisão/custo para depuração multi-arquivo, migração de código e verificação determinística.
+- **Prompt subtrativo ("start by trimming"):** não empilhe regras genéricas de estilo nem microgerencie formatação; `gpt-6.3-astra` segue convenções do projeto nativamente e pode brigar com instruções excessivas.
+- **Estrutura em 4 partes:** envie o brief com `<goal>`, `<context>` (caminhos, logs, diff e evidências), `<constraints>` e `<done_when>`.
+- **Guardrails explícitos:** o System Card da OpenAI nota que o Astra é persistente e tende a avançar sem pausar se não houver limites claros. Por isso o wrapper sempre fixa `-s read-only` (e `sandbox_mode="read-only"` no `--resume`) e `approval_policy="never"` em `--investigate` e `--review`.
+
+| flag | efeito |
+|---|---|
+| `--investigate` | agente investigativo read-only: põe `investigate_prompt.md` no início do prompt e força `-s read-only` |
+| `--review` | contraprova determinística (`VERDICT: PASS/FAIL` validado no final): põe `review_gate.md` no início do prompt, força `-s read-only` e satisfaz o hook `Stop` |
+| `--model` | padrão `gpt-6.3-astra` (recusa `claude-*`, `gemini-*` e nomes fora de `gpt-*`/`codex-*`/`o\d*`, exit 2) |
+| `--effort` | `low`, `medium` (padrão) ou `high` (escalada crítica; `xhigh`/`max`/`ultra`/`persistent` recusados, exit 2) |
+| `--sandbox` | `read-only` (padrão) ou `workspace-write` (apenas sem `--review`/`--investigate`) |
+| `--resume ID` | continua a mesma thread (`codex exec resume <thread_id>`), preservando contexto, cache e o sandbox `read-only` |
+| `--ephemeral` | não grava sessão em disco (não pode ser retomada) |
+| `--no-pstack` | não põe `worker.md` do pstack no início do brief |
+| `--full` | não corta a resposta (o padrão corta em 8k caracteres preservando o final para nunca perder o `VERDICT`) |
+
+**Prompts longos:** o prompt sempre vai pela entrada padrão (`-`), sem limite de linha de comando do Windows.
+
+**Códigos de saída:** `0` ok · `1` falha (inclui `--review` sem `VERDICT: PASS|FAIL` terminal) · `2` modelo ou effort não permitido · `4` **HANDOFF** (limite de taxa/cota OpenAI: faz fallback para `agy --review` / `agy --mode plan`, ou nativo `opus medium`).
+
+**Checagem:** `python ~/.claude/skills/codex/scripts/check_codex_task.py` deve imprimir `ALL CHECKS PASS`.
+
+---
+
 ## 5. pstack
 
 [pstack](https://github.com/cursor/plugins/tree/main/pstack) (MIT, Lauren Tan / "poteto") é um conjunto de 59 skills: `poteto-mode` com 22 playbooks, 24 princípios, arena, swarm, interrogate, unslop e outras. O pstack em si não tem hooks; o único hook desta configuração é o portão de revisão (seção 3).
@@ -163,19 +207,21 @@ Toda esta configuração fica dentro do permitido.
 - **Instalação** (o instalador faz): `claude plugin marketplace add cursor/plugins` e `claude plugin install pstack@cursor-plugins`.
 - **Custo fixo:** cerca de 4,8k tokens por sessão, só a lista de nomes das skills (fica no cache depois da primeira mensagem). O conteúdo de cada skill só é carregado quando ela é usada (`claude plugin details pstack@cursor-plugins`).
 - **Sempre ativo:** o `poteto-mode` tem `disable-model-invocation: true`, ou seja, só entra por slash command. O `~/.claude/CLAUDE.md` faz com que toda tarefa de engenharia não trivial siga o poteto-mode. Ele lê `skills/poteto-mode/SKILL.md` e `docs/harness/claude-code.md` da versão mais nova em `~/.claude/plugins/cache/cursor-plugins/pstack/`. Conversa simples não paga esse custo.
-- **Modelos por papel:** `~/.claude/rules/pstack-models.md`, que o Claude Code carrega em toda sessão. Ele estende o formato do pstack com duas notações:
+- **Modelos por papel:** `~/.claude/rules/pstack-models.md`, que o Claude Code carrega em toda sessão. Ele estende o formato do pstack com notações de harness:
   - `agy <modelo>`: o papel roda pelo wrapper do agy (só Gemini);
-  - `(native: …)`: o fallback no Claude nativo se a cota Gemini acabar.
+  - `codex <modelo> <effort>`: o papel roda pelo wrapper do Codex (só GPT/Codex, padrão `gpt-6.3-astra medium`);
+  - `(native: …)`: o fallback no Claude nativo se os harnesses externos ficarem sem cota.
 
   | papel do pstack | modelo |
   |---|---|
   | feature, refactoring, bug-fix, perf-issue, hillclimb | sonnet medium > opus medium (nativo) |
   | swarm workers | sonnet medium (nativo) |
   | judgment and prose | opus medium (nativo) |
-  | review (extensão local) | agy gemini-4-neon-medium (nativo: opus medium) |
+  | investigation (extensão local) | codex gpt-6.3-astra medium (fallback: agy gemini-4-neon-medium, nativo: opus medium) |
+  | review (extensão local) | agy gemini-4-neon-medium \| codex gpt-6.3-astra medium (nativo: opus medium) |
   | arena runners | sonnet medium, opus medium (nativo) |
-  | arena cross-judge pool | agy gemini-4-neon-medium |
-  | interrogate reviewers | agy gemini-4-neon-medium, opus medium |
+  | arena cross-judge pool | agy gemini-4-neon-medium, codex gpt-6.3-astra medium |
+  | interrogate reviewers | agy gemini-4-neon-medium, codex gpt-6.3-astra medium, opus medium |
 
 - **Escalada:** quando um papel delegado ao Sonnet falha o mesmo check, sobe para `opus medium`; `opus high` fica restrito a casos raros. Nada roda em `xhigh`.
 
@@ -242,7 +288,9 @@ O `install.py` já roda estas checagens no final. Para rodar à mão:
 ```powershell
 python -I -m py_compile $HOME/.claude/statusline.py
 python -I $HOME/.claude/skills/agy/scripts/check_agy_task.py     # ALL CHECKS PASS
+python -I $HOME/.claude/skills/codex/scripts/check_codex_task.py # ALL CHECKS PASS
 agy usage                                                         # cotas aparecem = login ok
+codex doctor                                                      # auth + websocket ok
 agy plugin list                                                   # pstack (enabled)
 claude plugin details pstack@cursor-plugins                       # 59 skills, 2 agents
 ```
@@ -278,6 +326,6 @@ Ficam em `~/.claude/cache/` e são recriados sozinhos:
 - `agy-usage.json`, `agy-usage-refresh.log`;
 - `claude-rate-limits.json`;
 - `blackhole-frames.json`;
-- `agy-sessions/`, `agy-runs/` (logs brutos de cada execução).
+- `agy-sessions/`, `agy-runs/`, `codex-runs/` (logs brutos de cada execução).
 
 Também ficam fora as memórias do Claude (`~/.claude/projects/...`), que são de cada máquina.

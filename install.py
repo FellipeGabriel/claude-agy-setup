@@ -1,4 +1,4 @@
-"""Reproduce the Claude Code + Antigravity (agy) setup on this machine.
+"""Reproduce the Claude Code + Antigravity (agy) + Codex setup on this machine.
 
 Usage: python install.py [--home PATH] [--skip-external] [--dry-run]
 Stdlib only, idempotent, safe to rerun.
@@ -77,7 +77,7 @@ def check_prereqs() -> dict[str, str | None]:
     if sys.version_info < (3, 11):
         say("WARN: python 3.11+ is expected")
     tools = {}
-    for name in ("claude", "agy", "git"):
+    for name in ("claude", "agy", "codex", "git"):
         path = shutil.which(name)
         tools[name] = path
         say(f"{name:7s}: {path or 'MISSING (steps that need it will be skipped)'}")
@@ -300,8 +300,10 @@ def verify(home: Path) -> list[tuple[str, str]]:
     results = []
     statusline = home / ".claude" / "statusline.py"
     scripts = home / ".claude" / "skills" / "agy" / "scripts"
+    codex_scripts = home / ".claude" / "skills" / "codex" / "scripts"
     for name, path in (("compile statusline.py", statusline),
-                       ("compile agy_task.py", scripts / "agy_task.py")):
+                       ("compile agy_task.py", scripts / "agy_task.py"),
+                       ("compile codex_task.py", codex_scripts / "codex_task.py")):
         try:
             py_compile.compile(str(path), doraise=True)
             results.append((name, PASS))
@@ -312,6 +314,10 @@ def verify(home: Path) -> list[tuple[str, str]]:
     check = scripts / "check_agy_task.py"
     code, out = run([sys.executable, "-I", str(check)], cwd=scripts)
     results.append(("check_agy_task.py", PASS if code == 0 and "ALL CHECKS PASS" in out else FAIL))
+
+    check_codex = codex_scripts / "check_codex_task.py"
+    code, out = run([sys.executable, "-I", str(check_codex)], cwd=codex_scripts)
+    results.append(("check_codex_task.py", PASS if code == 0 and "ALL CHECKS PASS" in out else FAIL))
 
     env = dict(os.environ, COLUMNS="120", PYTHONIOENCODING="utf-8")
     try:
@@ -363,7 +369,10 @@ def main() -> int:
     say("\n== Summary")
     for name, status in results:
         say(f"{status:7s}  {name}")
-    say("\nManual steps:\n  1. Sign in to agy once: run `agy`\n  2. Restart any open Claude Code sessions")
+    say("\nManual steps:\n"
+        "  1. Sign in to agy once: run `agy`\n"
+        "  2. Sign in to Codex once (if using Codex): run `codex login`\n"
+        "  3. Restart any open Claude Code sessions")
     return 1 if any(s == FAIL for _, s in results) else 0
 
 
