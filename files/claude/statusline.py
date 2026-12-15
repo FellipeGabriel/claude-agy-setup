@@ -425,7 +425,9 @@ def _sextant(mask):
 def _bh_color(light):
     if light < 0:
         return tuple(round(c * max(0.0, 1.0 + 1.25 * light)) for c in TERM_BG)
-    return tuple(round(c + (w - c) * min(1.0, light)) for c, w in zip(TERM_BG, _WHITE))
+    # Soft filmic tone-map so bright plasma waves never clip flat to white
+    lum = 1.0 - math.exp(-1.55 * light)
+    return tuple(round(c + (w - c) * lum) for c, w in zip(TERM_BG, _WHITE))
 
 
 def _bh_sample(x, y, u):
@@ -491,7 +493,7 @@ def black_hole(cols, rows, heat=0.0, frame=0):
     rows = max(1, int(rows))
     heat = 0.0 if heat != heat else min(1.0, max(0.0, float(heat)))
     t = math.tau * (int(frame) % FRAMES) / FRAMES
-    gain = 0.92 + 0.17 * heat
+    gain = 0.88 + 0.24 * heat
 
     def near_bg(c):
         return abs(c[0] - TERM_BG[0]) + abs(c[1] - TERM_BG[1]) + abs(c[2] - TERM_BG[2]) <= 4
@@ -499,18 +501,42 @@ def black_hole(cols, rows, heat=0.0, frame=0):
     def tone(group):
         total = 0.0
         for base, disk, ring, phase, angle in group:
-            flow = 0.85 + 0.23 * math.cos(phase - 2.0 * t) + 0.13 * math.sin(1.8 * phase - 3.0 * t)
-            lens = 0.94 + 0.20 * math.cos(2.0 * angle - t)
+            # Traveling plasma waves + bright knots racing smoothly across the accretion disk
+            wave1 = 0.5 + 0.5 * math.cos(phase * 1.15 - 6.0 * t)
+            wave2 = 0.5 + 0.5 * math.cos(phase * 2.10 - 10.0 * t + 1.2)
+            knots = wave1 ** 3 * 0.95 + wave2 ** 4 * 0.65
+            flow = 0.34 + 0.34 * wave1 + knots
+            # Orbiting caustic glint gliding cleanly around the photon ring
+            glint = (0.5 + 0.5 * math.cos(angle - 4.0 * t)) ** 3
+            glint2 = (0.5 + 0.5 * math.cos(2.0 * angle + 3.0 * t)) ** 2
+            lens = 0.42 + 0.78 * glint + 0.32 * glint2
             total += base + gain * (disk * flow + ring * lens)
         return _bh_color(total / len(group))
 
+    # Subtle twinkling micro-stars in empty outer corners (single sextant subpixels)
+    stars = {}
+    if cols >= 20 and rows >= 4:
+        star_specs = (
+            (1, 0, 1, 0.0, 3), (cols - 2, 0, 2, 1.7, 2),
+            (2, rows - 1, 16, 3.1, 2), (cols - 3, rows - 1, 32, 4.6, 3),
+            (cols - 5, 0, 8, 2.3, 4), (4, rows - 1, 4, 5.2, 3),
+        )
+        for sx, sy, mask, off, spd in star_specs:
+            tw = (0.5 + 0.5 * math.sin(spd * t + off)) ** 2
+            if tw > 0.28:
+                stars[(sx, sy)] = (_sextant(mask), _bh_color(0.18 + 0.55 * tw))
+
     lines = []
-    for row in _bh_layout(cols, rows):
+    for r_i, row in enumerate(_bh_layout(cols, rows)):
         parts = []
-        for glyph, bright, dark in row:
+        for c_i, (glyph, bright, dark) in enumerate(row):
             dc = tone(dark)
             if not bright:
-                parts.append(" " if near_bg(dc) else f"\033[48;2;{dc[0]};{dc[1]};{dc[2]}m {R}")
+                if near_bg(dc) and (c_i, r_i) in stars:
+                    sg, sc = stars[(c_i, r_i)]
+                    parts.append(f"\033[38;2;{sc[0]};{sc[1]};{sc[2]}m{sg}{R}")
+                else:
+                    parts.append(" " if near_bg(dc) else f"\033[48;2;{dc[0]};{dc[1]};{dc[2]}m {R}")
                 continue
             bc = tone(bright)
             if near_bg(dc) and near_bg(bc):
@@ -527,7 +553,7 @@ def black_hole_cached(cols, rows, heat=0.0):
     """Current animation frame; each (size, heat, frame) is rendered once and reused."""
     frame = int(time.time()) % FRAMES
     heat = round(heat, 1)
-    prefix = f"v11|{cols}x{rows}|{heat}|"
+    prefix = f"v12|{cols}x{rows}|{heat}|"
     key = prefix + str(frame)
     store = read_json(BH_CACHE) or {}
     if key in store:
