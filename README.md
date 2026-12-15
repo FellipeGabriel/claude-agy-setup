@@ -267,7 +267,7 @@ No WezTerm com JetBrainsMono Nerd Font e fundo Tokyo Night (`#1a1b26`), o ✳ Cl
 - O script `codex_task.py` registra a atividade em `~/.claude/cache/codex-sessions/<CLAUDE_CODE_SESSION_ID>/<data-hora>-<pid>.json` quando o Claude informa o ID da sessão.
 - **Execuções zumbis:** cada execução grava o número do processo (PID), e a barra confere se ele ainda existe. Uma execução interrompida não aparece mais como "rodando".
 
-**O buraco negro em Braille monocromático** aparece quando sobram pelo menos 20 colunas à direita. Cada célula usa 2×4 subpixels (`U+2800..U+28FF`, 56×16 pontos em 28×4 células), desenhando com nitidez a sombra circular do horizonte de eventos, o anel de fótons, os arcos gravitacionais superior/inferior, o disco de acreção com brilho Doppler à esquerda e estrelas cintilantes nos cantos. A paleta permanece monocromática em tons prateados sobre o fundo do terminal.
+**O buraco negro monocromático (sextantes 56×12)** aparece quando sobram pelo menos 20 colunas à direita. Cada célula usa glifos sextante (`U+1FB00..`, 2×3 subpixels desenhados nativamente pelo WezTerm) com dois tons prateados em truecolor e bordas fixas durante a animação — sombra circular compacta mais escura que o fundo, arco superior luminoso, reflexo inferior sutil e disco de acreção longo cruzando a frente com ondas prateadas fluidas. Células próximas ao `#1a1b26` ficam transparentes para se dissolver sem borda.
 
 Com `refreshInterval: 1` no `settings.json`, a barra exibe um quadro por segundo. O ciclo de 60 quadros dura um minuto. A barra reutiliza os quadros salvos em `~/.claude/cache/blackhole-frames.json` para o mesmo tamanho e nível de brilho.
 

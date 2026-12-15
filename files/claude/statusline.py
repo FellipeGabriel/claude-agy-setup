@@ -404,95 +404,122 @@ def term_cols():
 
 # ------------------------------------------------------------------ black hole
 TERM_BG = (26, 27, 38)       # Tokyo Night background (#1a1b26)
+_WHITE = (243, 247, 255)     # crisp silver-white monochrome core
 CELL_ASPECT = 2.2            # JetBrains Mono height / width
 FRAMES = 60
-BRAILLE_BITS = ((0, 0, 1), (0, 1, 2), (0, 2, 4), (1, 0, 8),
-                (1, 1, 16), (1, 2, 32), (0, 3, 64), (1, 3, 128))
+
+
+def _sextant(mask):
+    """Unicode sextant glyph for a 2x3 bitmask (bits 0..5)."""
+    if mask == 0:
+        return " "
+    if mask == 63:
+        return "█"
+    if mask == 21:
+        return "▌"
+    if mask == 42:
+        return "▐"
+    return chr(0x1FB00 + mask - 1 - (mask > 21) - (mask > 42))
+
+
+def _bh_color(light):
+    if light < 0:
+        return tuple(round(c * max(0.0, 1.0 + 1.25 * light)) for c in TERM_BG)
+    return tuple(round(c + (w - c) * min(1.0, light)) for c, w in zip(TERM_BG, _WHITE))
+
+
+def _bh_sample(x, y, u):
+    """Return (shadow_base, disk_light, ring_light, flow_phase, angle) at physical (x, y)."""
+    r = math.hypot(x, y)
+    angle = math.atan2(y, x)
+    shadow = min(1.0, max(0.0, (2.76 - r) * 3.0))
+    rim = r - 2.86 - 0.27 * max(0.0, math.sin(angle))
+    ring = 1.12 * math.exp(-5.1 * rim * rim) + 0.19 * math.exp(-0.85 * rim * rim)
+    ring *= 0.68 - 0.32 * math.sin(angle) - 0.13 * math.cos(angle)
+    d = y - 0.092 * u - 0.89 * math.exp(-0.068 * x * x)
+    extent = max(0.0, 1.0 - (u / 14.0) ** 2)
+    disk = extent ** 0.72 * (1.0 - 0.012 * u) * (
+        1.28 * math.exp(-6.7 * d * d) + 0.19 * math.exp(-1.1 * d * d)
+        + 0.12 * math.exp(-9.0 * (d + 1.32 * extent) ** 2) * (1.0 - shadow))
+    return -shadow * (1.0 - min(1.0, 2.8 * disk)), disk, ring, u * 0.59 + d * 0.8, angle
+
+
+def _bh_groups(samples):
+    """Fit two tones to the resting cell; keep the sextant boundary fixed during animation."""
+    levels = [base * 0.14 + disk + ring for base, disk, ring, _, _ in samples]
+    order = sorted(range(6), key=levels.__getitem__)
+    if levels[order[-1]] - levels[order[0]] < 0.035:
+        return " ", (), samples
+
+    def err(indices):
+        mean = sum(levels[i] for i in indices) / len(indices)
+        return sum((levels[i] - mean) ** 2 for i in indices)
+
+    k = min(range(1, 6), key=lambda i: err(order[:i]) + err(order[i:]))
+    bright = order[k:]
+    return (_sextant(sum(1 << i for i in bright)),
+            tuple(samples[i] for i in bright), tuple(samples[i] for i in order[:k]))
+
+
+_BH_LAYOUT_CACHE = {}
+
+
+def _bh_layout(cols, rows):
+    key = (cols, rows)
+    cached = _BH_LAYOUT_CACHE.get(key)
+    if cached is not None:
+        return cached
+    scale = min(rows / 4.0, cols / 24.0)
+
+    def cell(col, row):
+        samples = []
+        for j in range(3):
+            y = (row + (j + 0.5) / 3.0 - rows / 2.0) * CELL_ASPECT / scale - 0.19
+            for i in range(2):
+                x = col + (i + 0.5) / 2.0 - cols / 2.0
+                samples.append(_bh_sample(x / scale, y, x * 28.0 / cols))
+        return _bh_groups(tuple(samples))
+
+    layout = tuple(tuple(cell(x, y) for x in range(cols)) for y in range(rows))
+    _BH_LAYOUT_CACHE[key] = layout
+    return layout
 
 
 def black_hole(cols, rows, heat=0.0, frame=0):
-    """High-res monochrome Braille Gargantua black hole (2*cols x 4*rows subpixels)."""
-    phase = math.tau * (frame % FRAMES) / FRAMES
-    pw, ph = cols * 2, rows * 4
-    wu, hu = float(cols), rows * CELL_ASPECT
-    cx, cy = wu / 2.0, hu / 2.0
+    """Monochrome silver sextant Gargantua black hole (2*cols x 3*rows subpixels)."""
+    cols = max(1, int(cols))
+    rows = max(1, int(rows))
+    heat = 0.0 if heat != heat else min(1.0, max(0.0, float(heat)))
+    t = math.tau * (int(frame) % FRAMES) / FRAMES
+    gain = 0.92 + 0.17 * heat
 
-    rs = min(hu * 0.27, wu * 0.14)      # crisp dark event horizon
-    r_ring = rs * 1.12                  # luminous photon ring
-    r_lens = rs * 1.48                  # gravitationally lensed upper/lower arches
-    inc = 0.17                          # edge-on inclination of accretion disk
-    rin, rout = rs * 1.18, min(wu * 0.48, rs * 5.2)
+    def near_bg(c):
+        return abs(c[0] - TERM_BG[0]) + abs(c[1] - TERM_BG[1]) + abs(c[2] - TERM_BG[2]) <= 4
 
-    exp_, sin_, atan2, hyp = math.exp, math.sin, math.atan2, math.hypot
-    grid = [[0.0] * pw for _ in range(ph)]
-    for py in range(ph):
-        y = (py + 0.5) * (hu / ph) - cy
-        for px in range(pw):
-            x = (px + 0.5) * (wu / pw) - cx
-            r = hyp(x, y)
-            yt = y + 0.04 * x
-            rho = hyp(x, yt / inc)
-            front_band = (
-                abs(yt - rs * 0.14) < rs * 0.24
-                and abs(x) < rout * 0.96
-                and r < rs * 1.15
-            )
-            if r < rs * 0.94 and not front_band:
-                continue
-            pr = exp_(-((r - r_ring) / (rs * 0.13)) ** 2) * 1.25
-            up = abs(y) / max(r, 1e-4)
-            arch_w = rs * (0.20 + 0.08 * (1.0 if y < 0 else 0.0))
-            arch_a = (0.72 if y < 0 else 0.54) * (up ** 1.2)
-            arch_wave = 0.84 + 0.16 * sin_(5.0 * atan2(y, x) + phase)
-            lens = exp_(-((r - r_lens) / arch_w) ** 2) * arch_a * arch_wave
-
-            disk = 0.0
-            if rin * 0.78 < rho < rout and (r >= rs * 0.94 or front_band):
-                k = max(0.0, min(1.0, (rho - rin) / max(rout - rin, 1e-4)))
-                phi = atan2(yt / inc, x)
-                flow = 0.68 + 0.32 * sin_(3.0 * phi - 2.0 * phase + 8.0 * k)
-                ripples = 0.85 + 0.15 * sin_(7.0 * phi - 3.0 * phase - 5.0 * k)
-                doppler = 1.0 + 0.34 * (-x / rout)
-                radial = (1.0 - 0.72 * k) * min(1.0, (rout - rho) / (rout * 0.18))
-                disk = 1.12 * flow * ripples * doppler * radial
-            if front_band:
-                band_profile = exp_(-((yt - rs * 0.14) / (rs * 0.15)) ** 2)
-                ribbon_flow = 0.78 + 0.22 * sin_(0.95 * x - 2.0 * phase)
-                doppler = 1.0 + 0.30 * (-x / rout)
-                disk = max(disk, 1.15 * band_profile * ribbon_flow * doppler)
-
-            grid[py][px] = max(pr, lens, disk)
-
-    # Twinkling stars in empty outer corners
-    star_coords = ((2, 1), (pw - 4, 2), (4, ph - 2), (pw - 3, ph - 3), (pw - 8, 1), (7, ph - 1))
-    for idx, (sx, sy) in enumerate(star_coords):
-        if 0 <= sx < pw and 0 <= sy < ph and grid[sy][sx] < 0.1:
-            tw = 0.5 + 0.5 * sin_(phase * 2.0 + idx * 1.9)
-            if tw > 0.62:
-                grid[sy][sx] = 0.36 + 0.28 * tw
+    def tone(group):
+        total = 0.0
+        for base, disk, ring, phase, angle in group:
+            flow = 0.85 + 0.23 * math.cos(phase - 2.0 * t) + 0.13 * math.sin(1.8 * phase - 3.0 * t)
+            lens = 0.94 + 0.20 * math.cos(2.0 * angle - t)
+            total += base + gain * (disk * flow + ring * lens)
+        return _bh_color(total / len(group))
 
     lines = []
-    for row in range(rows):
-        out = []
-        for col in range(cols):
-            mask = 0
-            peak = 0.0
-            for dx, dy, bit in BRAILLE_BITS:
-                val = grid[row * 4 + dy][col * 2 + dx]
-                if val > 0.33:
-                    mask |= bit
-                    if val > peak:
-                        peak = val
-            if not mask:
-                out.append(" ")
+    for row in _bh_layout(cols, rows):
+        parts = []
+        for glyph, bright, dark in row:
+            dc = tone(dark)
+            if not bright:
+                parts.append(" " if near_bg(dc) else f"\033[48;2;{dc[0]};{dc[1]};{dc[2]}m {R}")
                 continue
-            lum = min(1.0, max(0.0, (peak - 0.28) / 0.98))
-            base = int(84 + lum * (244 - 84))
-            r_c = min(255, int(base + heat * 12))
-            g_c = min(255, int(base + 3))
-            b_c = min(255, int(base + 12 - heat * 10))
-            out.append(f"{rgb(r_c, g_c, b_c)}{chr(0x2800 + mask)}")
-        lines.append("".join(out) + R)
+            bc = tone(bright)
+            if near_bg(dc) and near_bg(bc):
+                parts.append(" ")
+            elif near_bg(dc):
+                parts.append(f"\033[38;2;{bc[0]};{bc[1]};{bc[2]}m{glyph}{R}")
+            else:
+                parts.append(f"\033[38;2;{bc[0]};{bc[1]};{bc[2]};48;2;{dc[0]};{dc[1]};{dc[2]}m{glyph}{R}")
+        lines.append("".join(parts))
     return lines
 
 
@@ -500,7 +527,7 @@ def black_hole_cached(cols, rows, heat=0.0):
     """Current animation frame; each (size, heat, frame) is rendered once and reused."""
     frame = int(time.time()) % FRAMES
     heat = round(heat, 1)
-    prefix = f"v10|{cols}x{rows}|{heat}|"
+    prefix = f"v11|{cols}x{rows}|{heat}|"
     key = prefix + str(frame)
     store = read_json(BH_CACHE) or {}
     if key in store:
