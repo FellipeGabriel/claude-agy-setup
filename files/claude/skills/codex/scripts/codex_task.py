@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 
 LOG_DIR = Path.home() / ".claude" / "cache" / "codex-runs"
+SESSION_DIR = LOG_DIR.parent / "codex-sessions"
 MAX_RESPONSE_CHARS = 8000
 MAX_TOOL_LINES = 25
 DEFAULT_MODEL = "gpt-6.3-astra"
@@ -145,7 +146,7 @@ def build_cmd(a: argparse.Namespace, cwd: str) -> list[str]:
     return cmd
 
 
-def parse_jsonl_events(lines) -> dict:
+def parse_jsonl_events(lines, on_usage=None) -> dict:
     """Parse Codex `--json` JSONL stream into a structured run summary."""
     thread_id = None
     messages: list[str] = []
@@ -199,6 +200,8 @@ def parse_jsonl_events(lines) -> dict:
         elif kind == "turn.completed":
             if isinstance(ev.get("usage"), dict):
                 usage = ev["usage"]
+                if on_usage:
+                    on_usage(usage)
         elif kind in ("turn.failed", "error"):
             err = ev.get("error") or ev.get("message") or ev
             if isinstance(err, dict):
@@ -216,7 +219,7 @@ def parse_jsonl_events(lines) -> dict:
     }
 
 
-def run_codex(cmd: list[str], prompt: str, cwd: str, log, timeout_s: int) -> dict:
+def run_codex(cmd: list[str], prompt: str, cwd: str, log, timeout_s: int, on_usage=None) -> dict:
     proc = subprocess.Popen(
         cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW,
@@ -245,15 +248,15 @@ def run_codex(cmd: list[str], prompt: str, cwd: str, log, timeout_s: int) -> dic
     drain = threading.Thread(target=lambda: errs.append(proc.stderr.read()), daemon=True)
     drain.start()
 
-    raw_lines: list[str] = []
-    for line in proc.stdout:
-        log.write(line)
-        raw_lines.append(line)
+    def logged_lines():
+        for line in proc.stdout:
+            log.write(line)
+            yield line
 
+    parsed = parse_jsonl_events(logged_lines(), on_usage)
     timer.cancel()
     drain.join()
     rc = proc.wait()
-    parsed = parse_jsonl_events(raw_lines)
     if timed_out.is_set():
         parsed["error"] = (parsed["error"] + "\n" if parsed["error"] else "") + f"timed out after {timeout_s}s"
     parsed["stderr"] = "".join(errs)
@@ -348,9 +351,37 @@ def main() -> None:
     stamp = time.strftime("%Y%m%d-%H%M%S")
     log_path = LOG_DIR / f"{stamp}-{os.getpid()}.ndjson"
 
+    role = "review" if a.review else ("investigate" if a.investigate else "task")
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     t0 = time.time()
-    with open(log_path, "w", encoding="utf-8") as log:
-        run = run_codex(build_cmd(a, cwd), full_prompt, cwd, log, a.timeout * 60)
+    state = dict(state="running", status="RUNNING", model=a.model, effort=a.effort, role=role,
+                 started=t0, ctx=0, tokens=0, pid=os.getpid())
+
+    def save_state(**changes):
+        if not sid or Path(sid).name != sid or sid == "..":
+            return
+        path = SESSION_DIR / sid / (log_path.stem + ".json")
+        state.update(changes, updated=time.time())
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(state), encoding="utf-8")
+            os.replace(tmp, path)
+        except OSError:
+            pass
+
+    def record_usage(usage):
+        # Cached input and reasoning are already included in input and output.
+        inputs = usage.get("input_tokens") or 0
+        save_state(ctx=inputs, tokens=state["tokens"] + inputs + (usage.get("output_tokens") or 0))
+
+    save_state()
+    try:
+        with open(log_path, "w", encoding="utf-8") as log:
+            run = run_codex(build_cmd(a, cwd), full_prompt, cwd, log, a.timeout * 60, record_usage)
+    except BaseException:
+        save_state(state="done", status="ERROR")
+        raise
     elapsed = time.time() - t0
 
     response = run["answer"]
@@ -360,12 +391,12 @@ def main() -> None:
     after = git_status(cwd)
     changed = sorted(after - before) if (before is not None and after is not None) else None
 
-    role = "review" if a.review else ("investigate" if a.investigate else "task")
     if a.review and run["answer"] and not has_valid_verdict(run["answer"]):
         missing_verdict = "review response missing terminal VERDICT: PASS|FAIL"
         run["error"] = f"{run['error']}\n{missing_verdict}" if run["error"] else missing_verdict
     ok = run["rc"] == 0 and not run["error"] and bool(run["answer"])
     status = "SUCCESS" if ok else "ERROR"
+    save_state(state="done", status=status)
 
     out = [
         f"codex status: {status} (exit {run['rc']}, {elapsed:.0f}s, role {role}, "

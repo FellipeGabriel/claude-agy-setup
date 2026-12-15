@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
 """Claude Code status line.
 
-  session │ Claude model · context of THIS session · folder
-          │ └ agy activity in this Claude session (only once agy ran)
-   limits │ Claude / agy Gemini: 5h + weekly usage and reset
-
-Responsive: on wide terminals a small braille-rendered black hole fills the right
-side (its disk warms up as the Claude 5h window fills); on narrow ones it hides.
+Claude context and per-session agy/Codex activity above shared provider quotas.
+Codex quotas come exclusively from local rollout events. On wide terminals an
+animated sextant black hole tracks Claude's five-hour usage.
 
 - Claude data: JSON Claude Code passes on stdin (context_window, rate_limits).
 - agy quotas: official `agy usage --json` (+ `agy models` for names), cached and
@@ -20,6 +17,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 
@@ -27,6 +25,9 @@ CACHE_DIR = Path.home() / ".claude" / "cache"
 CACHE = CACHE_DIR / "agy-usage.json"
 LOCK = CACHE_DIR / "agy-usage.lock"
 SESSIONS = CACHE_DIR / "agy-sessions"
+CODEX_SESSIONS = CACHE_DIR / "codex-sessions"
+CODEX_RL = CACHE_DIR / "codex-rate-limits.json"
+ROLLOUTS = Path.home() / ".codex" / "sessions"
 BH_CACHE = CACHE_DIR / "blackhole-frames.json"
 CLAUDE_RL = CACHE_DIR / "claude-rate-limits.json"   # shared by every open Claude Code session
 REFRESH_LOG = CACHE_DIR / "agy-usage-refresh.log"
@@ -44,7 +45,8 @@ C_TEXT = rgb(200, 204, 212)
 C_MUTED = rgb(128, 134, 146)
 C_FAINT = rgb(72, 77, 88)
 C_CLAUDE = rgb(217, 119, 87)
-C_AGY = rgb(111, 168, 255)
+C_AGY = rgb(89, 161, 255)
+C_CODEX = rgb(65, 222, 168)
 C_OK, C_WARN, C_BAD = rgb(127, 191, 142), rgb(229, 181, 103), rgb(224, 108, 117)
 
 ANSI = re.compile(r"\033\[[0-9;]*m")
@@ -215,6 +217,108 @@ def merge_claude_limits(rl):
         except OSError:
             pass
     return store
+
+
+# ------------------------------------------------------------------ Codex limits
+def rollout_files(folder, depth=3):
+    # DirEntry.stat reuses the directory listing on Windows. Old threads can resume.
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                try:
+                    if depth:
+                        if entry.name.isdigit() and entry.is_dir(follow_symlinks=False):
+                            yield from rollout_files(entry.path, depth - 1)
+                    elif (entry.name.startswith("rollout-") and entry.name.endswith(".jsonl")
+                          and entry.is_file(follow_symlinks=False)):
+                        stat = entry.stat()
+                        yield stat.st_mtime_ns, stat.st_size, entry.path
+                except OSError:
+                    continue
+    except OSError:
+        return
+
+
+def reverse_lines(stream):
+    end = stream.seek(0, 2)
+    tail = b""
+    while end:
+        size = min(end, 65536)
+        end -= size
+        stream.seek(end)
+        lines = (stream.read(size) + tail).split(b"\n")
+        tail = lines.pop(0)
+        yield from reversed(lines)
+    yield tail
+
+
+def rollout_snapshot(path):
+    fallback = None
+    with open(path, "rb") as stream:
+        for line in reverse_lines(stream):
+            if b'"rate_limits"' not in line or b'"token_count"' not in line:
+                continue
+            try:
+                event = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(event, dict) or event.get("type") != "event_msg":
+                continue
+            payload = event.get("payload")
+            if not isinstance(payload, dict) or payload.get("type") != "token_count":
+                continue
+            limits = payload.get("rate_limits")
+            if not isinstance(limits, dict):
+                continue
+            windows = {}
+            for key in ("primary", "secondary"):
+                window = limits.get(key)
+                if not isinstance(window, dict):
+                    continue
+                minutes = window.get("window_minutes")
+                used, reset = window.get("used_percent"), window.get("resets_at")
+                if (minutes in (300, 10080) and type(used) in (int, float) and 0 <= used <= 100
+                        and type(reset) in (int, float) and 0 < reset < 10**11):
+                    windows["5h" if minutes == 300 else "wk"] = [used, reset]
+            if windows:
+                preferred = limits.get("limit_id") == "codex"
+                snapshot = dict(codex=preferred, timestamp=iso_epoch(event.get("timestamp")), windows=windows)
+                if preferred:
+                    return snapshot
+                if fallback is None:
+                    fallback = snapshot
+    return fallback
+
+
+def codex_limits():
+    previous = read_json(CODEX_RL) or {}
+    current = {}
+    best = None
+    for mtime, size, path in sorted(rollout_files(ROLLOUTS), reverse=True)[:10]:
+        entry = previous.get(path) if isinstance(previous, dict) else None
+        if not isinstance(entry, dict) or entry.get("key") != [mtime, size]:
+            try:
+                entry = dict(key=[mtime, size], snapshot=rollout_snapshot(path))
+            except OSError:
+                continue
+        current[path] = entry
+        snapshot = entry.get("snapshot")
+        if snapshot:
+            rank = (snapshot["codex"], snapshot["timestamp"] or mtime / 1e9)
+            if best is None or rank > best[0]:
+                best = rank, snapshot["windows"]
+    if current != previous:
+        try:
+            CODEX_RL.parent.mkdir(parents=True, exist_ok=True)
+            tmp = CODEX_RL.with_suffix(f".{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(current), encoding="utf-8")
+            os.replace(tmp, CODEX_RL)
+        except OSError:
+            pass
+    now = time.time()
+    if best is None:
+        return {}
+    return {tag: pair for tag, pair in best[1].items() if pair[1] > now}
 
 
 # ------------------------------------------------------------------ small pieces
@@ -512,18 +616,19 @@ def is_third_party(model):
     return "claude" in m or "gpt" in m
 
 
-def agy_session(session_id, models):
-    """-> dict with what the agy row needs, or None if agy never ran in this session."""
-    d = SESSIONS / session_id if session_id else None
-    if not d or not d.is_dir():
+def session_activity(root, session_id, models):
+    if not session_id or Path(session_id).name != session_id or session_id == "..":
+        return None
+    d = root / session_id
+    if not d.is_dir():
         return None
     runs = [r for r in (read_json(f) for f in d.glob("*.json")) if r]
     if not runs:
         return None
     now = time.time()
+    runs.sort(key=lambda r: r.get("updated", 0))
     running = [r for r in runs if r.get("state") == "running"
                and (pid_alive(r["pid"]) if r.get("pid") is not None else now - (r.get("updated") or 0) < 600)]
-    runs.sort(key=lambda r: r.get("updated", 0))
     focus = running[-1] if running else runs[-1]
     model = focus.get("model") or "default"
     if running:
@@ -536,6 +641,8 @@ def agy_session(session_id, models):
         "state": state,
         "model": models.get(model, model),
         "kind": "3rd-party" if is_third_party(model) else "native",
+        "effort": focus.get("effort", ""),
+        "role": focus.get("role", ""),
         "ctx": focus.get("ctx", 0),
         "runs": len(runs),
         "tokens": sum(r.get("tokens", 0) for r in runs),
@@ -543,11 +650,31 @@ def agy_session(session_id, models):
 
 
 # ------------------------------------------------------------------ layout
-GUTTER = 7   # width of "session" / "limits"
+CLAUDE = (C_CLAUDE, "✳", "Claude")
+AGY = (C_AGY, "✦", "agy Gemini")
+CODEX = (C_CODEX, "⬡", "Codex")
+DIV = f"{C_FAINT} │ {R}"
 
 
-def gutter(label=""):
-    return f"{C_FAINT}{label:>{GUTTER}} │{R}  "
+def brand(provider, state="", name=None):
+    color, icon, title = provider
+    label = f"{color}{BOLD}{icon} {name or title}{R}"
+    return pad(label + (" " + state if state else ""), 15)
+
+
+def quota_row(provider, windows, name=None):
+    def cell(tag):
+        used, reset = windows.get(tag, (None, None))
+        return f"{C_MUTED}{tag}{R} {donut(used)} {pct(used)}  {C_TEXT}{rpad(dur(reset) or '—', 6)}{R}"
+    return brand(provider, name=name) + cell("5h") + DIV + cell("wk")
+
+
+def clipped(text, width):
+    # Provider-supplied names can include emoji or terminal control characters.
+    if not text.isascii() or not text.isprintable():
+        text = "".join(c if c.isprintable() and unicodedata.east_asian_width(c) not in ("W", "F")
+                       and not unicodedata.category(c).startswith("M") else "?" for c in text)
+    return text if len(text) <= width else text[:width - 1] + "…"
 
 
 def main():
@@ -568,71 +695,86 @@ def main():
     models = (cache or {}).get("models", {})
     groups = [g for g in (cache or {}).get("groups") or []      # agy runs Gemini only: hide the Claude/GPT pool
               if not re.search(r"claude|gpt", g.get("name", ""), re.IGNORECASE)]
-    LW = 15   # label column shared by every row
-
-    # ---------------- session: one row per agent, same columns
+    cols = term_cols() - 4  # Claude Code margins
+    sid = d.get("session_id")
     model = (d.get("model") or {}).get("display_name", "Claude")
-    effort = (d.get("effort") or {}).get("level")
+    effort = (d.get("effort") or {}).get("level", "")
     cw = d.get("context_window") or {}
-    ag = agy_session(d.get("session_id"), models)
+    agents = [(AGY, session_activity(SESSIONS, sid, models)),
+              (CODEX, session_activity(CODEX_SESSIONS, sid, {}))]
 
-    who_claude = f"{C_TEXT}{model}{R}" + (f" {C_MUTED}{effort}{R}" if effort else "")
-    who_agy = (f"{C_TEXT}{ag['model']}{R} {C_MUTED}{ag['kind']}{R}") if ag else ""
-    WHO = max(vlen(who_claude), vlen(who_agy)) + 3
+    # Reserve the right columns for activity totals before fitting model names.
+    wide = cols >= 92
+    def identity(title, detail, width):
+        detail = (" " + clipped(detail, width - 3)) if detail else ""
+        title = clipped(title, max(2, width - len(detail)))
+        return pad(f"{C_TEXT}{title}{R}{C_MUTED}{detail}{R}", width)
 
+    who = 32 if wide else 25
+    ctx = f"{C_MUTED}ctx{R} "
+    line = brand(CLAUDE) + identity(model, effort, who)
     u = cw.get("used_percentage")
-    ctx_claude = ""
     if u is not None:
+        line += DIV + ctx + donut(u) + " " + pct(u)
         size, toks = cw.get("context_window_size"), cw.get("total_input_tokens")
-        ctx_claude = f"{C_MUTED}ctx{R} {donut(u)} {pct(u)}"
         if toks is not None and size:
-            ctx_claude += f"  {C_TEXT}{tok(toks)}{R}{C_MUTED}/{tok(size)}{R}"
-    session = [f"{C_CLAUDE}{BOLD}{pad('Claude', LW)}{R}{pad(who_claude, WHO)}{ctx_claude}"]
-    if ag:
-        ctx_agy = f"{C_MUTED}ctx{R}{' ' * 9}{C_TEXT}{tok(ag['ctx'])}{R}"
-        runs = f"{C_MUTED}{ag['runs']} run{'s' if ag['runs'] != 1 else ''} · {tok(ag['tokens'])} tok{R}"
-        label = f"{C_AGY}{BOLD}agy{R} {ag['state']}"
-        session.append(f"{pad(label, LW)}{pad(who_agy, WHO)}{pad(ctx_agy, 20)}{runs}")
+            line += f"  {C_TEXT}{tok(toks)}{R}{C_MUTED}/{tok(size)}{R}"
+    session = [line]
+    for provider, activity in agents:
+        if not activity:
+            continue
+        if provider == CODEX:
+            effort, role = activity["effort"], activity["role"]
+            if not wide:
+                effort = "med" if effort == "medium" else effort
+                role = "inv." if role == "investigate" else role
+            detail = " ".join(filter(None, (effort, role)))
+        else:
+            detail = activity["kind"] if wide else ""
+        n = activity["runs"]
+        totals = f"{n} run{'s' if n != 1 else ''} · {tok(activity['tokens'])}"
+        if wide:
+            totals += " tok"
+        line = brand(provider, activity["state"], "agy" if provider == AGY else None)
+        line += identity(activity["model"], detail, who)
+        amount = tok(activity["ctx"]) if activity["ctx"] else "—"
+        line += DIV + ctx + f"{C_TEXT}{rpad(amount, 5)}{R}"
+        if 10 + vlen(line) + 2 + len(totals) > cols:
+            totals = f"{n}× · {tok(activity['tokens'])}"
+        session.append(line + f"  {C_MUTED}{totals}{R}")
 
-    # ---------------- limits: 5h + week per quota pool
-    def cell(tag, u, rs):
-        return f"{C_MUTED}{tag}{R} {donut(u)} {pct(u)}  {C_FAINT}{rpad(dur(rs) or '—', 5)}{R}"
-
-    limits = []
     rl = merge_claude_limits(d.get("rate_limits"))
-    fh, sd = rl.get("five_hour"), rl.get("seven_day")
+    fh, sd = rl.get("five_hour") or {}, rl.get("seven_day") or {}
     if fh or sd:
-        fh, sd = fh or {}, sd or {}
-        seen = max(fh.get("seen", 0), sd.get("seen", 0))
-        quiet = time.time() - seen
-        label = "Claude" + (f" {C_FAINT}({dur(time.time() + quiet)})" if quiet > 600 else "")
-        limits.append(f"{C_CLAUDE}{pad(label, LW)}{R}"
-                      f"{cell('5h', fh.get('used_percentage'), fh.get('resets_at'))}     "
-                      f"{cell('wk', sd.get('used_percentage'), sd.get('resets_at'))}")
+        windows = {tag: (w.get("used_percentage"), w.get("resets_at"))
+                   for tag, w in (("5h", fh), ("wk", sd))}
+        quiet = time.time() - max(fh.get("seen", 0), sd.get("seen", 0))
+        age = f"  {C_MUTED}({dur(time.time() + quiet)}){R}" if quiet > 600 else ""
+        limits = [quota_row(CLAUDE, windows) + age]
     else:
-        limits.append(f"{C_CLAUDE}{pad('Claude', LW)}{R}{C_MUTED}shows after the first reply{R}")
-    for g in groups:
-        gname = g.get("name", "?")
-        short = "Gemini" if gname.lower().startswith("gemini") else gname[:10]
-        b = {x.get("window"): x for x in g.get("buckets", [])}
-        def used(w):
-            x = b.get(w)
-            return None if x is None else (1 - float(x.get("remaining_fraction", 1))) * 100
-        def rst(w):
-            x = b.get(w)
-            return iso_epoch(x.get("reset_time")) if x else None
-        limits.append(f"{C_AGY}{pad('agy ' + short, LW)}{R}"
-                      f"{cell('5h', used('5h'), rst('5h'))}     {cell('wk', used('weekly'), rst('weekly'))}")
+        limits = [brand(CLAUDE) + f"{C_MUTED}shows after the first reply{R}"]
+    for group in groups:
+        name = group.get("name", "?")
+        short = "Gemini" if name.lower().startswith("gemini") else clipped(name, 8)
+        windows = {b.get("window"): ((1 - float(b.get("remaining_fraction", 1))) * 100,
+                                    iso_epoch(b.get("reset_time"))) for b in group.get("buckets", [])}
+        if "weekly" in windows:
+            windows["wk"] = windows["weekly"]
+        limits.append(quota_row(AGY, windows, "agy " + short))
     if not groups:
-        limits.append(f"{C_AGY}{pad('agy', LW)}{R}{C_MUTED}loading quota…{R}")
+        limits.append(brand(AGY) + f"{C_MUTED}loading quota…{R}")
     elif cache.get("error"):
-        limits[-1] += f"   {C_WARN}⚠ agy usage failed{R}"
+        limits[-1] += f"  {C_WARN}agy failed{R}"
+    limits.append(quota_row(CODEX, codex_limits()))
 
-    left = [gutter("session" if i == 0 else "") + l for i, l in enumerate(session)]
-    left += [gutter("limits" if i == 0 else "") + l for i, l in enumerate(limits)]
+    left = []
+    for title, rows in (("SESSION", session), ("LIMITS", limits)):
+        for i, row in enumerate(rows):
+            rule = "─" if len(rows) == 1 else "╭" if i == 0 else "╰" if i == len(rows)-1 else "│"
+            gutter = f"{C_MUTED}{title if i == 0 else '':>7}{R} {C_FAINT}{rule}{R} "
+            left.append(gutter + row)
 
     # ---------------- black hole on the right, only when there is room
-    cols = term_cols() - 4                      # Claude Code's own margins
     room = cols - max(vlen(l) for l in left) - 6
     if room >= 20:
         art_w = min(room, 28)

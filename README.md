@@ -235,18 +235,19 @@ python "~/.claude/skills/codex/scripts/codex_task.py" --cwd <repo> --review --pr
 ## 6. Barra de status
 
 ```
-session │  Claude         Opus 5.5 medium                ctx ◔  17%  168k/1M          ▄▆█▆▄
-        │  agy ○          Gemini 4 Neon (High) native    ctx  15k   3 runs · 90k tok     ━━(●)━━
- limits │  Claude         5h ◔  38%  3h05m     wk ◕  75%  1d08h                   (buraco negro)
-        │  agy Gemini     5h ◔  12%  2h39m     wk ◔   5%  6d00h
+SESSION ╭ ✳ Claude       Opus 5.5 medium                   │ ctx ◔  17%  168k/1M
+        │ ✦ agy ○        Gemini 4 Neon (High) native       │ ctx   15k  3 runs · 90k tok
+        ╰ ⬡ Codex ●      gpt-6.3-astra medium review       │ ctx     —  1 run · 0 tok
+ LIMITS ╭ ✳ Claude       5h ◔  38%   3h05m │ wk ◕  75%   1d08h
+        │ ✦ agy Gemini   5h ◔  12%   2h39m │ wk ◔   5%   6d00h
+        ╰ ⬡ Codex        5h ◔   5%   4h12m │ wk ◔   1%   5d21h
 ```
 
-- **session:** o modelo e o contexto da sessão atual. A linha `agy` só aparece se o agy rodou nesta sessão:
-  - `○` parado, `●` rodando (`●2` com dois em paralelo), `✗` a última falhou;
-  - o modelo usado pelo agy;
-  - o tamanho do contexto da conversa do agy;
-  - quantas execuções e quantos tokens nesta sessão.
-- **limits:** donuts que enchem em 8 passos (verde abaixo de 50%, amarelo até 80%, vermelho acima), a porcentagem usada e o tempo até a cota renovar.
+No WezTerm com JetBrainsMono Nerd Font e fundo Tokyo Night (`#1a1b26`), o Claude aparece em terracota, o agy Gemini em azul elétrico e o Codex em verde-menta. Em 80 colunas, a barra abrevia detalhes e oculta o buraco negro quando falta espaço.
+
+- **SESSION** mostra o modelo e o contexto do Claude. As linhas de agy e Codex aparecem após a primeira execução de cada um na sessão atual. `●` indica execução em andamento, `●2` indica duas em paralelo, `○` indica sucesso e `✗` indica falha ou interrupção.
+- Cada linha de agente soma as execuções e os tokens da sessão. No Codex, a barra mostra também o esforço e a função (`task`, `review` ou `investigate`). Assim que o CLI informa o uso no fim de um turno, `ctx` mostra os tokens de entrada desse turno, incluindo o cache. O total soma entrada e saída sem contar o cache ou o raciocínio duas vezes.
+- **LIMITS** mostra a porcentagem usada e o tempo até a renovação em 5 horas (`5h`) e na semana (`wk`). Os círculos enchem em oito passos, em verde abaixo de 50%, amarelo de 50% a menos de 80% e vermelho a partir de 80%.
 
 **De onde vêm os dados, sem chamadas extras de API e sem credenciais:**
 - **Claude:** o campo `rate_limits` que o próprio Claude Code passa para a barra. Como cada terminal só se atualiza depois de uma resposta, todos gravam o que veem em `~/.claude/cache/claude-rate-limits.json`, e cada barra mostra a leitura mais recente. Regra de junção:
@@ -260,6 +261,8 @@ session │  Claude         Opus 5.5 medium                ctx ◔  17%  168k/1M
   - ou a cada 12s quando os arquivos de conversa do agy mudam, ou seja, quando há uso real em qualquer terminal.
 
   Só um processo consulta por vez, e o `agy usage` não gasta cota. Histórico em `~/.claude/cache/agy-usage-refresh.log`.
+- **Codex** lê os eventos `token_count` dos dez arquivos `rollout-*.jsonl` modificados mais recentemente em `~/.codex/sessions/AAAA/MM/DD/`. A barra prioriza `limit_id=codex` e usa a leitura mais recente pelo horário do evento. Identifica as janelas por duração (300 e 10080 minutos). Uma janela vencida ou ausente mostra `n/a` e `—` até a próxima leitura válida, sem afetar a outra. O cache em `~/.claude/cache/codex-rate-limits.json` usa caminho, data de modificação e tamanho. A barra não consulta a rede nem lê credenciais do Codex.
+- O script `codex_task.py` registra a atividade em `~/.claude/cache/codex-sessions/<CLAUDE_CODE_SESSION_ID>/<data-hora>-<pid>.json` quando o Claude informa o ID da sessão.
 - **Execuções zumbis:** cada execução grava o número do processo (PID), e a barra confere se ele ainda existe. Uma execução interrompida não aparece mais como "rodando".
 
 **O buraco negro:**
