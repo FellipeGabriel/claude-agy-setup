@@ -28,6 +28,16 @@ DEFAULT_MODEL = "gpt-6.3-astra"
 DEFAULT_EFFORT = "medium"
 ALLOWED_EFFORTS = ("low", "medium", "high")
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+
+
+def hidden_startupinfo():
+    """Windows STARTUPINFO with SW_HIDE so child console apps stay hidden."""
+    if os.name != "nt":
+        return None
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = 0  # SW_HIDE
+    return si
 REVIEW_GATE = Path(__file__).with_name("review_gate.md")
 INVESTIGATE_PROMPT = Path(__file__).with_name("investigate_prompt.md")
 QUOTA_RE = re.compile(
@@ -118,7 +128,7 @@ def git_status(cwd: str) -> set[str] | None:
         r = subprocess.run(
             ["git", "status", "--porcelain"],
             cwd=cwd, capture_output=True, text=True, timeout=20,
-            stdin=subprocess.DEVNULL, creationflags=NO_WINDOW,
+            stdin=subprocess.DEVNULL, creationflags=NO_WINDOW, startupinfo=hidden_startupinfo(),
         )
         return set(r.stdout.splitlines()) if r.returncode == 0 else None
     except Exception:
@@ -222,7 +232,7 @@ def parse_jsonl_events(lines, on_usage=None) -> dict:
 def run_codex(cmd: list[str], prompt: str, cwd: str, log, timeout_s: int, on_usage=None) -> dict:
     proc = subprocess.Popen(
         cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW,
+        text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW, startupinfo=hidden_startupinfo(),
     )
     assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
     try:

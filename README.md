@@ -237,13 +237,13 @@ python "~/.claude/skills/codex/scripts/codex_task.py" --cwd <repo> --review --pr
 ```
 SESSION ╭ ✳ Claude       Opus 5.5 medium                   │ ctx ◔  17%  168k/1M
         │ ✦ agy ○        Gemini 4 Neon (High) native       │ ctx   15k  3 runs · 90k tok
-        ╰ ⬡ Codex ●      gpt-6.3-astra medium review       │ ctx     —  1 run · 0 tok
+        ╰ 󰘯 Codex ●      gpt-6.3-astra medium review       │ ctx     —  1 run · 0 tok
  LIMITS ╭ ✳ Claude       5h ◔  38%   3h05m │ wk ◕  75%   1d08h
         │ ✦ agy Gemini   5h ◔  12%   2h39m │ wk ◔   5%   6d00h
-        ╰ ⬡ Codex        5h ◔   5%   4h12m │ wk ◔   1%   5d21h
+        ╰ 󰘯 Codex        5h ◔   5%   4h12m │ wk ◔   1%   5d21h
 ```
 
-No WezTerm com JetBrainsMono Nerd Font e fundo Tokyo Night (`#1a1b26`), o Claude aparece em terracota, o agy Gemini em azul elétrico e o Codex em verde-menta. Em 80 colunas, a barra abrevia detalhes e oculta o buraco negro quando falta espaço.
+No WezTerm com JetBrainsMono Nerd Font e fundo Tokyo Night (`#1a1b26`), o ✳ Claude aparece em terracota, o ✦ agy Gemini em azul elétrico e o 󰘯 Codex em verde-menta. O ícone do Codex usa uma célula da Nerd Font (`nf-md-webhook`, `U+F062F`). Em 80 colunas, a barra abrevia detalhes e oculta o buraco negro.
 
 - **SESSION** mostra o modelo e o contexto do Claude. As linhas de agy e Codex aparecem após a primeira execução de cada um na sessão atual. `●` indica execução em andamento, `●2` indica duas em paralelo, `○` indica sucesso e `✗` indica falha ou interrupção.
 - Cada linha de agente soma as execuções e os tokens da sessão. No Codex, a barra mostra também o esforço e a função (`task`, `review` ou `investigate`). Assim que o CLI informa o uso no fim de um turno, `ctx` mostra os tokens de entrada desse turno, incluindo o cache. O total soma entrada e saída sem contar o cache ou o raciocínio duas vezes.
@@ -257,22 +257,19 @@ No WezTerm com JetBrainsMono Nerd Font e fundo Tokyo Night (`#1a1b26`), o Claude
 
   `Claude (25m)` indica há quanto tempo veio a última leitura.
 - **agy:** o comando oficial `agy usage --json`, em segundo plano e com cache:
-  - a cada 90s;
-  - ou a cada 12s quando os arquivos de conversa do agy mudam, ou seja, quando há uso real em qualquer terminal.
+  - a cada 5 minutos (300 s) quando o agy está ocioso;
+  - quando os arquivos de conversa do agy mudam, com intervalo mínimo de 12 s entre consultas.
 
   Só um processo consulta por vez, e o `agy usage` não gasta cota. Histórico em `~/.claude/cache/agy-usage-refresh.log`.
+
+  No Windows, a barra prefere o `pythonw.exe` da mesma pasta do interpretador atual. Para evitar que uma janela de console pisque na tela, tanto o processo de atualização quanto o `agy.exe` usam `CREATE_NO_WINDOW` e `STARTF_USESHOWWINDOW` com `SW_HIDE`.
 - **Codex** lê os eventos `token_count` dos dez arquivos `rollout-*.jsonl` modificados mais recentemente em `~/.codex/sessions/AAAA/MM/DD/`. A barra prioriza `limit_id=codex` e usa a leitura mais recente pelo horário do evento. Identifica as janelas por duração (300 e 10080 minutos). Uma janela vencida ou ausente mostra `n/a` e `—` até a próxima leitura válida, sem afetar a outra. O cache em `~/.claude/cache/codex-rate-limits.json` usa caminho, data de modificação e tamanho. A barra não consulta a rede nem lê credenciais do Codex.
 - O script `codex_task.py` registra a atividade em `~/.claude/cache/codex-sessions/<CLAUDE_CODE_SESSION_ID>/<data-hora>-<pid>.json` quando o Claude informa o ID da sessão.
 - **Execuções zumbis:** cada execução grava o número do processo (PID), e a barra confere se ele ainda existe. Uma execução interrompida não aparece mais como "rodando".
 
-**O buraco negro:**
-- é renderizado como um shader e codificado em caracteres "sextante" (2x3 pixels por célula, U+1FB00…, desenhados nativamente pelo WezTerm) com duas cores reais por célula, escolhidas pelo menor erro (a técnica do chafa);
-- as camadas: estrelas, halo, o arco da parte de trás do disco curvado pela gravidade, o anel de fótons, a sombra mais escura que o fundo e o disco na frente, com o lado que se aproxima mais claro;
-- a animação tem 30 quadros em ciclo de 60s, desenhados uma vez e guardados em `~/.claude/cache/blackhole-frames.json`;
-- a cor esquenta do dourado para o vermelho conforme a janela de 5h do Claude enche;
-- ele só aparece quando sobra espaço à direita; em terminal estreito, some.
+**O buraco negro em ASCII** aparece quando sobram pelo menos 20 colunas à direita. Cada caractere ocupa uma célula. Um anel de fótons contorna a sombra central, e a gravidade curva a imagem do disco em dois arcos. O lado esquerdo do disco brilha mais pelo efeito Doppler. Pequenas estrelas orbitam ao redor. Conforme aumenta o uso da cota de 5h do Claude, o brilho se intensifica na mesma escala monocromática de tons prateados.
 
-**Custo:** ~120ms por atualização, a cada 2s (`refreshInterval: 2`). Quase tudo é o Python iniciando; o desenho custa ~3ms com cache.
+Com `refreshInterval: 1` no `settings.json`, a barra exibe um quadro por segundo. O ciclo de 60 quadros dura um minuto. A barra reutiliza os quadros salvos em `~/.claude/cache/blackhole-frames.json` para o mesmo tamanho e nível de brilho.
 
 **Personalizar** (em `statusline.py`):
 - `TERM_BG`: a cor de fundo do terminal, para o brilho se dissolver sem borda;
@@ -280,7 +277,7 @@ No WezTerm com JetBrainsMono Nerd Font e fundo Tokyo Night (`#1a1b26`), o Claude
 - `art_w = min(room, 28)`: a largura do desenho;
 - `REFRESH_EVERY` e `REFRESH_MIN_GAP`: o ritmo de consulta do agy.
 
-No `settings.json`, `refreshInterval`: valores maiores deixam a animação mais lenta e mais leve.
+Valores maiores de `refreshInterval` reduzem a frequência de atualização e pulam quadros.
 
 ---
 

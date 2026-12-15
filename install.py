@@ -135,7 +135,7 @@ def merge_settings(home: Path, dry_run: bool) -> None:
     merged["statusLine"] = {
         "type": "command",
         "command": statusline_command(home),
-        "refreshInterval": 2,
+        "refreshInterval": 1,
     }
     for key in ("extraKnownMarketplaces", "enabledPlugins", "modelSettings"):
         if not isinstance(merged.get(key), dict):

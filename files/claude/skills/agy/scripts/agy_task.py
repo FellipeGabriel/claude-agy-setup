@@ -29,6 +29,16 @@ CTX_COMPACT_HINT = 120_000     # suggest /compact when an agy conversation gets 
 USAGE_CACHE = Path.home() / ".claude" / "cache" / "agy-usage.json"  # written by the status line
 POOL_LIMITS = {"gemini": 90.0}  # % used per pool before a model is skipped (exit 3 when none is left)
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0  # no console flash for child processes
+
+
+def hidden_startupinfo():
+    """Windows STARTUPINFO with SW_HIDE so child console apps (and their helpers) stay hidden."""
+    if os.name != "nt":
+        return None
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = 0  # SW_HIDE
+    return si
 REVIEW_MODEL = "gemini-4-neon-medium"
 REVIEW_GATE = Path(__file__).with_name("review_gate.md")
 RECOVERY_PROMPT = ("A tool call was denied: that command is not on your allow-list in this headless run. Do not retry "
@@ -110,7 +120,8 @@ def usage_groups():
         pass
     try:
         r = subprocess.run([shutil.which("agy") or "agy", "usage", "--json"], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=60, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+                           encoding="utf-8", errors="replace", timeout=60, stdin=subprocess.DEVNULL,
+                           creationflags=NO_WINDOW, startupinfo=hidden_startupinfo())
         return json.loads(r.stdout)["command"]["data"]["groups"]
     except Exception:
         return []
@@ -159,7 +170,7 @@ def run_agy(built, cwd, log, state, save_state):
     # stdin must be closed: agy can block forever on an open stdin pipe. A stream-json payload is written, then closed.
     proc = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE if payload else subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
-                            errors="replace", creationflags=NO_WINDOW)
+                            errors="replace", creationflags=NO_WINDOW, startupinfo=hidden_startupinfo())
     if payload:
         proc.stdin.write(payload)
         proc.stdin.close()
@@ -243,7 +254,8 @@ def short(v, n=120):
 def git_status(cwd):
     try:
         r = subprocess.run(["git", "status", "--porcelain"], cwd=cwd, capture_output=True,
-                           text=True, timeout=20, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+                           text=True, timeout=20, stdin=subprocess.DEVNULL,
+                           creationflags=NO_WINDOW, startupinfo=hidden_startupinfo())
         return set(r.stdout.splitlines()) if r.returncode == 0 else None
     except Exception:
         return None

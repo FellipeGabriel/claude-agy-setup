@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -109,6 +110,66 @@ class StatusLine(unittest.TestCase):
             os.utime(self.day / "rollout-0.jsonl", (120, 120))
             self.assertEqual(bar.codex_limits()["5h"][0], 75)
 
+    def test_ascii_animation(self):
+        self.assertEqual(bar.FRAMES, 60)
+        for cols, rows in ((20, 4), (25, 5), (28, 6)):
+            frames = []
+            for frame in range(bar.FRAMES):
+                art = bar.black_hole(cols, rows, heat=0.4, frame=frame)
+                self.assertEqual(len(art), rows)
+                plain = [bar.ANSI.sub("", line) for line in art]
+                for line in plain:
+                    self.assertEqual(len(line), cols)
+                    self.assertTrue(line.isascii() and line.isprintable())
+                frames.append(plain)
+            for previous, current in zip(frames, frames[1:] + frames[:1]):
+                self.assertNotEqual(previous, current)
+
+    def test_frame_cache_ticks_every_second(self):
+        path = self.cache / "blackhole-frames.json"
+        path.write_text(json.dumps({"v8|28x4|0.0|0": ["old"]}))
+        with patch.object(bar, "BH_CACHE", path), patch.object(bar.time, "time", side_effect=[60, 61, 120]):
+            first = bar.black_hole_cached(28, 4)
+            self.assertEqual(first, bar.black_hole(28, 4, frame=0))
+            self.assertEqual(bar.black_hole_cached(28, 4), bar.black_hole(28, 4, frame=1))
+            with patch.object(bar, "black_hole", side_effect=AssertionError):
+                self.assertEqual(bar.black_hole_cached(28, 4), first)
+
+    def test_hidden_windows_refresh(self):
+        pythonw = self.home / "pythonw.exe"
+        pythonw.touch()
+        self.enterContext(patch.object(sys, "executable", str(self.home / "python.exe")))
+        self.enterContext(patch.multiple(bar, CACHE_DIR=self.cache, LOCK=self.cache / "lock",
+                                         REFRESH_LOG=self.cache / "log", NO_WINDOW=0x08000000))
+        self.enterContext(patch.object(bar, "os", wraps=os)).name = "nt"
+        self.enterContext(patch.multiple(subprocess, create=True, STARTF_USESHOWWINDOW=1,
+                                         CREATE_NEW_PROCESS_GROUP=512,
+                                         STARTUPINFO=lambda: SimpleNamespace(dwFlags=4, wShowWindow=1)))
+        with patch.object(subprocess, "Popen", side_effect=[OSError, None]) as spawn:
+            bar.maybe_spawn_refresh(None)
+        self.assertEqual(spawn.call_count, 2)
+        self.assertEqual(spawn.call_args.args[0][0], str(pythonw))
+        with patch.object(subprocess, "run") as run:
+            bar.run_agy("usage", "--json")
+        for call in [*spawn.call_args_list, run.call_args]:
+            self.assertTrue(call.kwargs["creationflags"] & 0x08000000)
+            si = call.kwargs["startupinfo"]
+            self.assertEqual(si.dwFlags, 5)
+            self.assertEqual(si.wShowWindow, 0)
+
+    def test_refresh_interval(self):
+        self.enterContext(patch.multiple(bar, CACHE_DIR=self.cache, LOCK=self.cache / "lock",
+                                         REFRESH_LOG=self.cache / "log"))
+        self.enterContext(patch.object(bar.time, "time", return_value=1000))
+        with patch.object(bar, "agy_activity") as activity, patch.object(subprocess, "Popen") as spawn:
+            for age, changed, expected in ((299, False, False), (300, False, True),
+                                           (11, True, False), (12, True, True)):
+                activity.return_value = 2 if changed else 1
+                bar.maybe_spawn_refresh(dict(ts=1000 - age, conv_mtime=1))
+                self.assertEqual(spawn.called, expected)
+                spawn.reset_mock()
+                bar.LOCK.unlink(missing_ok=True)
+
     def test_render(self):
         now = int(time.time())
         (self.cache / "agy-usage.json").write_text(json.dumps(dict(ts=now, groups=[dict(name="Gemini")])))
@@ -130,6 +191,7 @@ class StatusLine(unittest.TestCase):
             rows = bar.ANSI.sub("", result.stdout).splitlines()
             self.assertEqual(len(rows), 6)
             self.assertIn("●2", rows[2])
+            self.assertIn(chr(0xF062F) + " Codex", rows[-1])
             self.assertIn("gpt-6.3-astra", rows[2])
             self.assertIn("3 runs · 90k", rows[2])
             self.assertIn(" 5%", rows[-1])

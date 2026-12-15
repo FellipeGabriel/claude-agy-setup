@@ -3,7 +3,7 @@
 
 Claude context and per-session agy/Codex activity above shared provider quotas.
 Codex quotas come exclusively from local rollout events. On wide terminals an
-animated sextant black hole tracks Claude's five-hour usage.
+animated monochromatic ASCII black hole tracks Claude's five-hour usage.
 
 - Claude data: JSON Claude Code passes on stdin (context_window, rate_limits).
 - agy quotas: official `agy usage --json` (+ `agy models` for names), cached and
@@ -32,7 +32,7 @@ BH_CACHE = CACHE_DIR / "blackhole-frames.json"
 CLAUDE_RL = CACHE_DIR / "claude-rate-limits.json"   # shared by every open Claude Code session
 REFRESH_LOG = CACHE_DIR / "agy-usage-refresh.log"
 AGY_CONV = Path.home() / ".gemini" / "antigravity-cli" / "conversations"
-REFRESH_EVERY = 90         # s: baseline `agy usage` poll (catches use from other machines / the agy app)
+REFRESH_EVERY = 300        # s: baseline `agy usage` poll (catches use from other machines / the agy app)
 REFRESH_MIN_GAP = 12       # s: never poll faster than this, even while agy is busy
 MODELS_EVERY = 24 * 3600   # s between `agy models` checks
 LOCK_STALE = 90
@@ -67,10 +67,21 @@ def read_json(p):
         return None
 
 
+def hidden_startupinfo():
+    if os.name != "nt":
+        return None
+    import subprocess
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = 0  # SW_HIDE
+    return si
+
+
 def run_agy(*args):
     import subprocess
     r = subprocess.run(["agy", *args], capture_output=True, text=True, encoding="utf-8",
-                       timeout=60, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+                       timeout=60, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW,
+                       startupinfo=hidden_startupinfo())
     return r.stdout
 
 
@@ -159,6 +170,10 @@ def maybe_spawn_refresh(cache):
     kw = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
     args = [sys.executable, os.path.abspath(__file__), "--refresh-agy"]
     if os.name == "nt":
+        pythonw = Path(sys.executable).with_name("pythonw.exe")
+        if pythonw.is_file():
+            args[0] = str(pythonw)
+        kw["startupinfo"] = hidden_startupinfo()
         base = subprocess.CREATE_NEW_PROCESS_GROUP | NO_WINDOW
         for flags in (base | 0x01000000, base):  # CREATE_BREAKAWAY_FROM_JOB if allowed
             try:
@@ -388,188 +403,82 @@ def term_cols():
 
 
 # ------------------------------------------------------------------ black hole
-# Rendered like a tiny shader, then encoded with chafa-style "sextant" cells:
-# every terminal cell is a 2x3 pixel block drawn with one Unicode sextant glyph
-# (U+1FB00…, drawn natively by WezTerm) plus a truecolor foreground AND background,
-# chosen per cell to minimise colour error. Pixels that match the terminal
-# background stay transparent so the glow melts into it.
 TERM_BG = (26, 27, 38)       # Tokyo Night background (#1a1b26)
-VOID = (7, 7, 11)            # event-horizon black
-CELL_ASPECT = 2.2            # JetBrains Mono: (ascent+descent)/advance = 1320/600
-
-
-def _hash(x, y, seed=0):
-    h = (x * 374761393 + y * 668265263 + seed * 1442695041) & 0xFFFFFFFF
-    h = ((h ^ (h >> 13)) * 1274126177) & 0xFFFFFFFF
-    return (h ^ (h >> 16)) / 0xFFFFFFFF
-
-
-def _sextant(mask):
-    """mask bits: (0,0)=1 (1,0)=2 (0,1)=4 (1,1)=8 (0,2)=16 (1,2)=32"""
-    if mask == 0:
-        return " "
-    if mask == 63:
-        return "█"
-    if mask == 21:
-        return "▌"
-    if mask == 42:
-        return "▐"
-    i = mask - 1 - (mask > 21) - (mask > 42)
-    return chr(0x1FB00 + i)
-
-
-_STOPS = ((0.00, (1.00, 0.93, 0.78)),   # white-gold inner edge
-          (0.18, (1.00, 0.82, 0.50)),   # gold
-          (0.45, (0.98, 0.52, 0.20)),   # orange
-          (0.75, (0.70, 0.22, 0.14)),   # ember
-          (1.00, (0.30, 0.08, 0.12)))   # faint outer rim
-
-
-def _temp(k):
-    k = max(0.0, min(1.0, k))
-    for (k0, c0), (k1, c1) in zip(_STOPS, _STOPS[1:]):
-        if k <= k1:
-            f = (k - k0) / (k1 - k0)
-            return [c0[i] + (c1[i] - c0[i]) * f for i in range(3)]
-    return list(_STOPS[-1][1])
-
-
-FRAMES = 30          # animation loop: 30 frames x 2 s refresh = 60 s, then cached
+MOONLIGHT = (231, 240, 255)
+CELL_ASPECT = 2.2            # JetBrains Mono height / width
+FRAMES = 60
+RAMP = " .,:;-~=+*#%@"
 
 
 def black_hole(cols, rows, heat=0.0, frame=0):
-    phase = 2 * math.pi * frame / FRAMES       # periodic, so frames can be cached
-    PW, PH = cols * 2, rows * 3
-    Wu, Hu = cols, rows * CELL_ASPECT          # scene units = cell widths (JetBrains Mono cell is 1 x 2.2)
-    cx, cy = Wu / 2, Hu / 2
-    rs = Hu * 0.20                             # shadow radius
-    r_ring = rs * 1.07                         # photon ring
-    r_lens = rs * 1.5                          # lensed image of the far disk (an almost full ring)
-    inc = 0.13                                 # sin(inclination): how edge-on the disk is
-    rin, rout = rs * 1.25, Wu / 2 - 0.3
-    hshift = 0.22 * heat                       # Claude 5h usage warms the palette
-    exp_, sin_, atan2, hyp = math.exp, math.sin, math.atan2, math.hypot
+    """Sample the ring and projected disk in cell-width units, one glyph per cell."""
+    phase = math.tau * (frame % FRAMES) / FRAMES
+    radius = min(rows * CELL_ASPECT * 0.27, cols * 0.19)
+    gain = 0.86 + 0.24 * heat
 
-    def shade(x, y):
-        r = hyp(x, y)
-        c = [0.0, 0.0, 0.0]
-        if r > rs * 0.98:
-            # soft warm halo + lensed far side of the disk (thick on top, thin below)
-            g = 0.16 * exp_(-((r - r_lens) / (rs * 0.55)) ** 2) + 0.04 * exp_(-(r - rs) / (rs * 0.8))
-            up = -y / r
-            wl = rs * (0.24 + 0.12 * max(0.0, up))
-            amp = 0.62 + 0.38 * max(0.0, up)
-            d = (r - r_lens) / wl
-            tex = 0.72 + 0.28 * sin_(6 * atan2(y, x) + phase)
-            lens = exp_(-d * d) * amp * tex
-            tc = _temp(0.22 + 0.35 * (1 - max(0.0, up)) + hshift)
-            beam = 1 + 0.12 * (-x / r_lens)
-            for i in range(3):
-                c[i] += tc[i] * lens * 1.25 * beam + (1.0, 0.55, 0.28)[i] * g
-            # photon ring: thin, white-hot
-            pr = exp_(-((r - r_ring) / (rs * 0.075)) ** 2) * 1.7
-            for i in range(3):
-                c[i] += (1.0, 0.95, 0.86)[i] * pr
-        # accretion disk (projected annulus); far half hidden behind the shadow
-        rho = hyp(x, y / inc)
-        rho = hyp(x, y / inc)
-        front = rows >= 5 and y > 0 and r < rs * 1.04 and rho < rin * 1.7   # near-side strip over the shadow (needs >= 5 rows)
-        if rin * 0.75 < rho < rout * 1.05 and (r > rs * 1.04 or front):
-            k = (rho - rin) / (rout - rin)
-            edge = min(1.0, max(0.0, (rho - rin * 0.75) / (rin * 0.35))) * \
-                   min(1.0, max(0.0, (rout * 1.05 - rho) / (rout * 0.4)))
-            phi = atan2(y / inc, x)
-            tex = 0.62 + 0.38 * sin_(5 * phi - 2 * phase + 9 * k) * (0.65 + 0.35 * sin_(13 * phi + 5 * k - 3 * phase))
-            beam = 1 + 0.22 * (-x / rout)                               # approaching side a bit brighter
-            tc = _temp(k + hshift)
-            if beam > 1:                                               # and bluer-white
-                tc = [v + (1.0 - v) * (beam - 1) * 0.35 for v in tc]
-            em = max(edge, 0.35) * (1.35 - 0.95 * k) * (1.0 if front else tex) * beam * (2.2 if front else 1.35)
-            vert = exp_(-((y if y >= 0 else -y) / (inc * max(rho, rin) * 1.0 + 0.15)) ** 2 * 0.5)
-            for i in range(3):
-                c[i] += tc[i] * em * (0.75 + 0.25 * vert)
-        elif r < rs:
-            return None                       # inside the shadow
-        return c
+    def glow(distance, width):
+        return math.exp(-(distance / width) ** 2)
 
-    # ---- pixel buffer (2x2 supersampling per pixel)
-    BG = TERM_BG
-    sx, sy = Wu / PW, Hu / PH
-    offs = ((0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75))
-    img = []
-    for py in range(PH):
-        row = []
-        for px in range(PW):
-            acc, void = [0.0, 0.0, 0.0], 0
-            for ox, oy in offs:
-                s = shade((px + ox) * sx - cx, (py + oy) * sy - cy)
-                if s is None:
-                    void += 1
-                    continue
-                acc[0] += s[0]; acc[1] += s[1]; acc[2] += s[2]
-            # stars: sparse, twinkling, kept away from the disk and halo
-            X, Y = (px + 0.5) * sx - cx, (py + 0.5) * sy - cy
-            if _hash(px, py, 5) > 0.984 and hyp(X, Y / 0.6) > rout * 0.85 and abs(Y) > 0.6:
-                tw = 0.5 + 0.5 * sin_(phase * 3 + _hash(px, py, 9) * 6.28)
-                b = (0.2 + 0.4 * _hash(px, py, 7)) * tw * 4
-                acc = [acc[0] + 0.75 * b, acc[1] + 0.80 * b, acc[2] + 1.0 * b]
-            col = []
-            for i in range(3):
-                v = 1.0 - exp_(-1.5 * acc[i] / 4)                       # filmic tone map
-                base = BG[i] + (VOID[i] - BG[i]) * void / 4      # the shadow is darker than space
-                col.append(int(base + v * (255 - base)))
-            row.append(tuple(col))
-        img.append(row)
+    # Slightly inclined orbits. Fade each particle between neighbouring cells.
+    stars = []
+    for i, orbit in enumerate((0.45, 0.39, 0.47, 0.42)):
+        angle = phase + i * math.pi / 2
+        stars.append((cols * orbit * math.cos(angle), rows * 0.36 * math.sin(angle)))
 
-    # ---- sextant encoding: best 2-colour split per cell
-    def near_bg(c):
-        return abs(c[0] - BG[0]) + abs(c[1] - BG[1]) + abs(c[2] - BG[2]) < 22
+    def cell(x, y):
+        r = math.hypot(x, y)
+        if r < radius - 0.25:
+            return " "  # shadow
+        angle = math.atan2(y, x)
+        beam = 1 - 0.24 * x / max(r, 1)
+        ring = glow(r - radius, 0.73)
+        # The far disk bends into a broad crown and a thinner, fainter echo below.
+        upper = y < 0
+        lens = glow(r - radius * 1.48, 1.05 if upper else 0.84)
+        lens *= (0.67 if upper else 0.45) + 0.12 * math.sin(5 * angle - 2 * phase)
+        light = (ring + lens * (1 - ring)) * beam
+
+        # Spiral bands move through the projected disk, fading at its outer tips.
+        edge = abs(x) / (cols / 2)
+        dy = y - 0.42 + x * 0.055
+        rho = math.hypot(x, dy * 4)
+        phi = math.atan2(dy * 4, x)
+        spiral = 4 * phi + 1.15 * rho - 3 * phase
+        bands = 0.78 + 0.23 * math.sin(spiral) + 0.10 * math.sin(2 * spiral + phase)
+        disk = glow(dy, 1.48) * (1 - edge ** 4) * bands * beam
+        light += disk * max(0, 1 - light)
+
+        if light < 0.12:
+            for sx, sy in stars:
+                light = max(light, 0.26 * glow(x - sx, 0.76) * glow(y / CELL_ASPECT - sy, 0.63))
+        light = min(1.0, light * gain)
+        glyph = RAMP[round(light * (len(RAMP) - 1))]
+        if glyph == " ":
+            return glyph
+        if disk > 0.28 and disk > ring + lens and light < 0.67:
+            glyph = "-~="[min(2, int((light - 0.2) * 6))]
+        brightness = 0.18 + 0.82 * math.sqrt(light)
+        color = rgb(*(round(bg + (fg - bg) * brightness) for bg, fg in zip(TERM_BG, MOONLIGHT)))
+        return color + glyph
 
     lines = []
     for row in range(rows):
-        out = []
-        for col in range(cols):
-            px = [img[row * 3 + j // 2][col * 2 + j % 2] for j in range(6)]
-            if all(near_bg(p) for p in px):
-                out.append(" ")
-                continue
-            best = None
-            for m in range(32):                      # pixel 5 always in set B (symmetry)
-                A = [px[j] for j in range(6) if m >> j & 1]
-                B = [px[j] for j in range(6) if not m >> j & 1]
-                ca = [sum(p[i] for p in A) / len(A) for i in range(3)] if A else None
-                cb = [sum(p[i] for p in B) / len(B) for i in range(3)]
-                err = sum((p[i] - cb[i]) ** 2 for p in B for i in range(3))
-                if A:
-                    err += sum((p[i] - ca[i]) ** 2 for p in A for i in range(3))
-                if best is None or err < best[0]:
-                    best = (err, m, ca, cb)
-            _, m, ca, cb = best
-            cb = tuple(int(v) for v in cb)
-            ca = tuple(int(v) for v in ca) if ca else None
-            if ca is None:                            # single colour cell
-                out.append(" " if near_bg(cb) else f"\033[38;2;{cb[0]};{cb[1]};{cb[2]}m█{R}")
-                continue
-            if near_bg(cb):                           # B is background -> transparent
-                out.append(f"\033[38;2;{ca[0]};{ca[1]};{ca[2]}m{_sextant(m)}{R}")
-            elif near_bg(ca):
-                out.append(f"\033[38;2;{cb[0]};{cb[1]};{cb[2]}m{_sextant(63 ^ m)}{R}")
-            else:
-                out.append(f"\033[38;2;{ca[0]};{ca[1]};{ca[2]};48;2;{cb[0]};{cb[1]};{cb[2]}m{_sextant(m)}{R}")
-        lines.append("".join(out))
+        y = (row + 0.5 - rows / 2) * CELL_ASPECT
+        lines.append("".join(cell(col + 0.5 - cols / 2, y) for col in range(cols)) + R)
     return lines
-
 
 
 def black_hole_cached(cols, rows, heat=0.0):
     """Current animation frame; each (size, heat, frame) is rendered once and reused."""
-    frame = int(time.time() / 2) % FRAMES
-    key = f"v8|{cols}x{rows}|{round(heat, 1)}|{frame}"
+    frame = int(time.time()) % FRAMES
+    heat = round(heat, 1)
+    prefix = f"v9|{cols}x{rows}|{heat}|"
+    key = prefix + str(frame)
     store = read_json(BH_CACHE) or {}
     if key in store:
         return store[key]
-    lines = black_hole(cols, rows, round(heat, 1), frame)
-    store = {k: v for k, v in store.items() if k.startswith(f"v8|{cols}x{rows}|{round(heat, 1)}|")}
+    lines = black_hole(cols, rows, heat, frame)
+    store = {k: v for k, v in store.items() if k.startswith(prefix)}
     store[key] = lines
     try:
         tmp = BH_CACHE.with_suffix(f".{os.getpid()}.tmp")
@@ -652,7 +561,7 @@ def session_activity(root, session_id, models):
 # ------------------------------------------------------------------ layout
 CLAUDE = (C_CLAUDE, "✳", "Claude")
 AGY = (C_AGY, "✦", "agy Gemini")
-CODEX = (C_CODEX, "⬡", "Codex")
+CODEX = (C_CODEX, chr(0xF062F), "Codex")  # md-webhook
 DIV = f"{C_FAINT} │ {R}"
 
 
