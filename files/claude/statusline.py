@@ -404,67 +404,95 @@ def term_cols():
 
 # ------------------------------------------------------------------ black hole
 TERM_BG = (26, 27, 38)       # Tokyo Night background (#1a1b26)
-MOONLIGHT = (231, 240, 255)
 CELL_ASPECT = 2.2            # JetBrains Mono height / width
 FRAMES = 60
-RAMP = " .,:;-~=+*#%@"
+BRAILLE_BITS = ((0, 0, 1), (0, 1, 2), (0, 2, 4), (1, 0, 8),
+                (1, 1, 16), (1, 2, 32), (0, 3, 64), (1, 3, 128))
 
 
 def black_hole(cols, rows, heat=0.0, frame=0):
-    """Sample the ring and projected disk in cell-width units, one glyph per cell."""
+    """High-res monochrome Braille Gargantua black hole (2*cols x 4*rows subpixels)."""
     phase = math.tau * (frame % FRAMES) / FRAMES
-    radius = min(rows * CELL_ASPECT * 0.27, cols * 0.19)
-    gain = 0.86 + 0.24 * heat
+    pw, ph = cols * 2, rows * 4
+    wu, hu = float(cols), rows * CELL_ASPECT
+    cx, cy = wu / 2.0, hu / 2.0
 
-    def glow(distance, width):
-        return math.exp(-(distance / width) ** 2)
+    rs = min(hu * 0.27, wu * 0.14)      # crisp dark event horizon
+    r_ring = rs * 1.12                  # luminous photon ring
+    r_lens = rs * 1.48                  # gravitationally lensed upper/lower arches
+    inc = 0.17                          # edge-on inclination of accretion disk
+    rin, rout = rs * 1.18, min(wu * 0.48, rs * 5.2)
 
-    # Slightly inclined orbits. Fade each particle between neighbouring cells.
-    stars = []
-    for i, orbit in enumerate((0.45, 0.39, 0.47, 0.42)):
-        angle = phase + i * math.pi / 2
-        stars.append((cols * orbit * math.cos(angle), rows * 0.36 * math.sin(angle)))
+    exp_, sin_, atan2, hyp = math.exp, math.sin, math.atan2, math.hypot
+    grid = [[0.0] * pw for _ in range(ph)]
+    for py in range(ph):
+        y = (py + 0.5) * (hu / ph) - cy
+        for px in range(pw):
+            x = (px + 0.5) * (wu / pw) - cx
+            r = hyp(x, y)
+            yt = y + 0.04 * x
+            rho = hyp(x, yt / inc)
+            front_band = (
+                abs(yt - rs * 0.14) < rs * 0.24
+                and abs(x) < rout * 0.96
+                and r < rs * 1.15
+            )
+            if r < rs * 0.94 and not front_band:
+                continue
+            pr = exp_(-((r - r_ring) / (rs * 0.13)) ** 2) * 1.25
+            up = abs(y) / max(r, 1e-4)
+            arch_w = rs * (0.20 + 0.08 * (1.0 if y < 0 else 0.0))
+            arch_a = (0.72 if y < 0 else 0.54) * (up ** 1.2)
+            arch_wave = 0.84 + 0.16 * sin_(5.0 * atan2(y, x) + phase)
+            lens = exp_(-((r - r_lens) / arch_w) ** 2) * arch_a * arch_wave
 
-    def cell(x, y):
-        r = math.hypot(x, y)
-        if r < radius - 0.25:
-            return " "  # shadow
-        angle = math.atan2(y, x)
-        beam = 1 - 0.24 * x / max(r, 1)
-        ring = glow(r - radius, 0.73)
-        # The far disk bends into a broad crown and a thinner, fainter echo below.
-        upper = y < 0
-        lens = glow(r - radius * 1.48, 1.05 if upper else 0.84)
-        lens *= (0.67 if upper else 0.45) + 0.12 * math.sin(5 * angle - 2 * phase)
-        light = (ring + lens * (1 - ring)) * beam
+            disk = 0.0
+            if rin * 0.78 < rho < rout and (r >= rs * 0.94 or front_band):
+                k = max(0.0, min(1.0, (rho - rin) / max(rout - rin, 1e-4)))
+                phi = atan2(yt / inc, x)
+                flow = 0.68 + 0.32 * sin_(3.0 * phi - 2.0 * phase + 8.0 * k)
+                ripples = 0.85 + 0.15 * sin_(7.0 * phi - 3.0 * phase - 5.0 * k)
+                doppler = 1.0 + 0.34 * (-x / rout)
+                radial = (1.0 - 0.72 * k) * min(1.0, (rout - rho) / (rout * 0.18))
+                disk = 1.12 * flow * ripples * doppler * radial
+            if front_band:
+                band_profile = exp_(-((yt - rs * 0.14) / (rs * 0.15)) ** 2)
+                ribbon_flow = 0.78 + 0.22 * sin_(0.95 * x - 2.0 * phase)
+                doppler = 1.0 + 0.30 * (-x / rout)
+                disk = max(disk, 1.15 * band_profile * ribbon_flow * doppler)
 
-        # Spiral bands move through the projected disk, fading at its outer tips.
-        edge = abs(x) / (cols / 2)
-        dy = y - 0.42 + x * 0.055
-        rho = math.hypot(x, dy * 4)
-        phi = math.atan2(dy * 4, x)
-        spiral = 4 * phi + 1.15 * rho - 3 * phase
-        bands = 0.78 + 0.23 * math.sin(spiral) + 0.10 * math.sin(2 * spiral + phase)
-        disk = glow(dy, 1.48) * (1 - edge ** 4) * bands * beam
-        light += disk * max(0, 1 - light)
+            grid[py][px] = max(pr, lens, disk)
 
-        if light < 0.12:
-            for sx, sy in stars:
-                light = max(light, 0.26 * glow(x - sx, 0.76) * glow(y / CELL_ASPECT - sy, 0.63))
-        light = min(1.0, light * gain)
-        glyph = RAMP[round(light * (len(RAMP) - 1))]
-        if glyph == " ":
-            return glyph
-        if disk > 0.28 and disk > ring + lens and light < 0.67:
-            glyph = "-~="[min(2, int((light - 0.2) * 6))]
-        brightness = 0.18 + 0.82 * math.sqrt(light)
-        color = rgb(*(round(bg + (fg - bg) * brightness) for bg, fg in zip(TERM_BG, MOONLIGHT)))
-        return color + glyph
+    # Twinkling stars in empty outer corners
+    star_coords = ((2, 1), (pw - 4, 2), (4, ph - 2), (pw - 3, ph - 3), (pw - 8, 1), (7, ph - 1))
+    for idx, (sx, sy) in enumerate(star_coords):
+        if 0 <= sx < pw and 0 <= sy < ph and grid[sy][sx] < 0.1:
+            tw = 0.5 + 0.5 * sin_(phase * 2.0 + idx * 1.9)
+            if tw > 0.62:
+                grid[sy][sx] = 0.36 + 0.28 * tw
 
     lines = []
     for row in range(rows):
-        y = (row + 0.5 - rows / 2) * CELL_ASPECT
-        lines.append("".join(cell(col + 0.5 - cols / 2, y) for col in range(cols)) + R)
+        out = []
+        for col in range(cols):
+            mask = 0
+            peak = 0.0
+            for dx, dy, bit in BRAILLE_BITS:
+                val = grid[row * 4 + dy][col * 2 + dx]
+                if val > 0.33:
+                    mask |= bit
+                    if val > peak:
+                        peak = val
+            if not mask:
+                out.append(" ")
+                continue
+            lum = min(1.0, max(0.0, (peak - 0.28) / 0.98))
+            base = int(84 + lum * (244 - 84))
+            r_c = min(255, int(base + heat * 12))
+            g_c = min(255, int(base + 3))
+            b_c = min(255, int(base + 12 - heat * 10))
+            out.append(f"{rgb(r_c, g_c, b_c)}{chr(0x2800 + mask)}")
+        lines.append("".join(out) + R)
     return lines
 
 
@@ -472,7 +500,7 @@ def black_hole_cached(cols, rows, heat=0.0):
     """Current animation frame; each (size, heat, frame) is rendered once and reused."""
     frame = int(time.time()) % FRAMES
     heat = round(heat, 1)
-    prefix = f"v9|{cols}x{rows}|{heat}|"
+    prefix = f"v10|{cols}x{rows}|{heat}|"
     key = prefix + str(frame)
     store = read_json(BH_CACHE) or {}
     if key in store:

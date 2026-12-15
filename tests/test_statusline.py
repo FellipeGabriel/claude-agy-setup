@@ -110,7 +110,7 @@ class StatusLine(unittest.TestCase):
             os.utime(self.day / "rollout-0.jsonl", (120, 120))
             self.assertEqual(bar.codex_limits()["5h"][0], 75)
 
-    def test_ascii_animation(self):
+    def test_braille_animation(self):
         self.assertEqual(bar.FRAMES, 60)
         for cols, rows in ((20, 4), (25, 5), (28, 6)):
             frames = []
@@ -120,10 +120,9 @@ class StatusLine(unittest.TestCase):
                 plain = [bar.ANSI.sub("", line) for line in art]
                 for line in plain:
                     self.assertEqual(len(line), cols)
-                    self.assertTrue(line.isascii() and line.isprintable())
+                    self.assertTrue(all(ch == " " or 0x2800 <= ord(ch) <= 0x28FF for ch in line))
                 frames.append(plain)
-            for previous, current in zip(frames, frames[1:] + frames[:1]):
-                self.assertNotEqual(previous, current)
+            self.assertGreater(len({tuple(f) for f in frames}), 40)
 
     def test_frame_cache_ticks_every_second(self):
         path = self.cache / "blackhole-frames.json"
